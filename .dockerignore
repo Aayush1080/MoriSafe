@@ -1,0 +1,10 @@
+**/node_modules
+**/dist
+**/.env
+**/.venv
+**/__pycache__
+**/.pytest_cache
+app/android
+legacy
+e2e
+.git

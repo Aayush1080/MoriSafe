@@ -1,0 +1,29 @@
+# Secrets: never commit
+.env
+*.env.local
+server/devstack/.env.devstack
+server/devstack/postgrest.conf
+
+# Dependencies and builds
+node_modules/
+dist/
+.venv/
+__pycache__/
+.pytest_cache/
+server/site/
+
+# Android build output
+app/android/.gradle/
+app/android/build/
+app/android/app/build/
+app/android/local.properties
+app/android/app/google-services.json
+
+# Android release signing key and its passwords: never commit
+app/android/keystore.properties
+app/android/*.jks
+
+# More secrets and local config
+server/firebase-key.json
+*firebase*key*.json
+.env.android

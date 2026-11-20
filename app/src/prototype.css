@@ -1,0 +1,88 @@
+/* Styles from the MorSafe_P2 prototype, unchanged. Additions for the mobile build are in app.css. */
+/* ==========================================================
+   1. THEME
+   Colour variables. Light by default; dark via OS setting or data-theme.
+   ========================================================== */
+:root{--ink:#14233a;--bg:#f7f1e6;--card:#fffdf8;--line:#d9cfba;--teal:#0b6e78;--tealbg:#dcf0ee;--amber:#8a5a00;--amberbg:#fdebc4;--red:#a8200f;--redbg:#fbdcd6;--green:#2f6b3f;--greenbg:#dcefdc;--mut:#4d5b70;--sz:16px;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--ink:#eef2f7;--bg:#0f1a2b;--card:#172538;--line:#2e4059;--teal:#5fd0d9;--tealbg:#12383d;--amber:#f5c46a;--amberbg:#3d2f10;--red:#ff9a8a;--redbg:#4a1d17;--green:#8fd29d;--greenbg:#1a3a24;--mut:#aab8cc}}
+:root[data-theme="dark"]{--ink:#eef2f7;--bg:#0f1a2b;--card:#172538;--line:#2e4059;--teal:#5fd0d9;--tealbg:#12383d;--amber:#f5c46a;--amberbg:#3d2f10;--red:#ff9a8a;--redbg:#4a1d17;--green:#8fd29d;--greenbg:#1a3a24;--mut:#aab8cc}
+html{scroll-padding-top:env(safe-area-inset-top,0px)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:var(--sz)/1.45 "Atkinson Hyperlegible",system-ui,sans-serif}
+/* ==========================================================
+   2. ACCESSIBILITY MODES
+   High-contrast (.hc) and large-text (.lg) body classes, focus ring.
+   ========================================================== */
+body.hc{--line:var(--ink);--mut:var(--ink)}body.hc .card{border-width:2px}
+body.lg{--sz:19px}
+button,select,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer}
+:focus-visible{outline:3px solid var(--teal);outline-offset:2px}
+/* ==========================================================
+   3. PAGE LAYOUT
+   Workspace switcher, phone frame, scroll area, bottom nav.
+   ========================================================== */
+.top{display:flex;gap:8px;justify-content:center;padding:12px;flex-wrap:wrap}
+.seg{display:flex;border:2px solid var(--ink);border-radius:999px;overflow:hidden}
+.seg button{border:0;background:transparent;padding:10px 18px;min-height:44px;font-weight:700}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.wrap{display:flex;justify-content:center;padding:0 12px 24px}
+.phone{width:100%;max-width:420px;min-height:760px;background:var(--bg);border:2px solid var(--ink);border-radius:28px;display:flex;flex-direction:column;overflow:hidden;position:relative}
+.scr{flex:1;overflow:auto;padding:14px 16px 20px;position:relative;background:radial-gradient(circle at 110% -5%,transparent 0 60px,var(--line) 61px 62px,transparent 63px 80px,var(--line) 81px 82px,transparent 83px) no-repeat}
+.nav{display:grid;grid-template-columns:repeat(5,1fr);border-top:2px solid var(--ink);background:var(--card)}
+.nav button{border:0;background:none;padding:8px 2px;min-height:58px;font-size:.8rem;display:flex;flex-direction:column;align-items:center;gap:2px}
+.nav button[aria-current=page]{font-weight:700;color:var(--teal);box-shadow:inset 0 3px 0 var(--teal)}
+/* ==========================================================
+   4. COMPONENTS
+   Headings, cards, badges, notices, buttons, form fields, chips, toast.
+   ========================================================== */
+h1{font-size:1.5rem;margin:0}h2{font-size:1.2rem;margin:16px 0 8px}h3{margin:0 0 4px;font-size:1.05rem}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:14px;margin:10px 0;box-shadow:0 1px 3px rgba(20,35,58,.08)}
+.badge{display:inline-flex;align-items:center;gap:4px;font-weight:700;font-size:.82rem;padding:3px 9px;border-radius:8px;border:2px solid currentColor;margin:0 6px 6px 0}
+.b-urg{color:var(--red);background:var(--redbg)}.b-warn{color:var(--amber);background:var(--amberbg)}.b-info{color:var(--teal);background:var(--tealbg)}.b-ver{color:var(--green);background:var(--greenbg)}
+.b-com{color:var(--ink);background:transparent;border-style:dashed}.b-spo{color:var(--mut);background:var(--card);border-style:dotted}
+.notice{background:var(--amberbg);color:var(--ink);border-left:6px solid var(--amber);border-radius:10px;padding:10px 12px;font-size:.9rem}.emergency{background:var(--redbg);border-left-color:var(--red);color:var(--red);font-weight:700;text-transform:uppercase;letter-spacing:.02em}
+.meta{color:var(--mut);font-size:.88rem}
+.btn{display:block;width:100%;min-height:52px;border-radius:14px;border:2px solid var(--ink);background:var(--card);font-weight:700;padding:10px 14px;margin:8px 0}
+.btn.p{background:var(--teal);border-color:var(--teal);color:#fff}
+.btn.d{background:var(--red);border-color:var(--red);color:#fff}
+.btn.s{display:inline-block;width:auto;min-height:44px;font-size:.9rem}
+.link{background:none;border:0;color:var(--teal);text-decoration:underline;min-height:44px;font-weight:700;padding:0}
+label{display:block;font-weight:700;margin:12px 0 4px}
+input[type=text],input[type=time],input[type=tel],select,textarea{width:100%;min-height:48px;border:2px solid var(--line);border-radius:12px;background:var(--card);padding:8px 10px}
+.phone-field{display:flex;align-items:stretch;gap:0}.phone-prefix{display:flex;align-items:center;padding:8px 11px;border:2px solid var(--line);border-right:0;border-radius:12px 0 0 12px;background:#fff;color:#000;font-weight:700}.phone-field input{min-width:0;border-radius:0 12px 12px 0!important;color:#000!important;background:#fff!important}
+.chk{display:flex;gap:10px;align-items:center;min-height:48px;font-weight:400;margin:0}
+.chk input{width:24px;height:24px;flex:none}
+.chips{display:flex;flex-wrap:wrap;gap:8px}.chips button{min-height:46px;border:2px solid var(--line);border-radius:12px;background:var(--card);padding:6px 12px}.chips button[aria-pressed=true]{border-color:var(--teal);background:var(--tealbg);font-weight:700}
+ol,ul{padding-left:22px;margin:6px 0}li{margin:4px 0}
+.toast{position:absolute;left:16px;right:16px;bottom:12px;background:var(--ink);color:var(--bg);padding:12px;border-radius:12px;z-index:5}
+.ops{max-width:1100px;width:100%}
+.grid{display:grid;grid-template-columns:300px 1fr;gap:14px}
+@media(max-width:800px){.grid{grid-template-columns:1fr}}
+.q{width:100%;text-align:left;border:2px solid var(--line);background:var(--card);border-radius:12px;padding:10px;margin:6px 0;min-height:56px}
+.q[aria-pressed=true]{border-color:var(--teal);background:var(--tealbg)}
+.ai{border:2px dashed var(--teal);border-radius:12px;padding:12px;background:var(--tealbg)}
+table{width:100%;border-collapse:collapse;font-size:.9rem}td{padding:6px;border-top:1px solid var(--line)}
+svg text{fill:var(--ink);font-family:inherit}
+/* ==========================================================
+   5. MAPS
+   Leaflet containers and pin styles (text pins, photo pins, dimmed old pins).
+   ========================================================== */
+#map,#report-map,#review-map{height:320px;border-radius:12px;border:1px solid var(--line);position:relative;z-index:0;isolation:isolate;margin:8px 0}#report-map,#review-map{height:240px}.pin{background:var(--card);color:var(--ink);border:2px solid var(--ink);border-radius:8px;padding:2px 6px;font-size:.75rem;font-weight:700;white-space:nowrap;transform:translate(-50%,-100%);width:max-content}.pin-c{border-style:dashed}.pin-n{border-color:var(--teal);color:var(--teal);box-shadow:0 0 0 2px var(--card)}.pin-old{opacity:.45;filter:grayscale(75%)}.photo-pin{width:46px;height:46px;border:3px solid var(--teal);border-radius:50%;overflow:hidden;background:var(--card);transform:translate(-50%,-100%)}.photo-pin img{width:100%;height:100%;object-fit:cover;display:block}.photo-pin.pin-old{border-color:var(--mut)}.leg span{display:inline-flex;align-items:center;gap:6px;margin-right:12px;font-size:.85rem}
+/* ==========================================================
+   6. CAMERA, PHOTOS & OVERLAYS
+   Live camera panel, incident photos, photo modal, filter drawer shell.
+   ========================================================== */
+.camera-panel{margin:10px 0;padding:10px;background:#000;border-radius:14px}.camera-panel video{display:block;width:100%;max-height:280px;object-fit:cover;border-radius:9px;background:#111}.camera-actions{display:flex;gap:8px;margin-top:8px}.camera-actions .btn{margin:0}.incident-photo{display:block;max-width:100%;max-height:150px;border-radius:8px;margin-top:7px}.photo-modal{position:absolute;inset:0;z-index:10;background:rgba(0,0,0,.86);padding:16px;display:flex;flex-direction:column;justify-content:center;align-items:center}.photo-modal img{max-width:100%;max-height:78vh;border-radius:12px}.photo-modal .btn{max-width:220px;margin-top:12px}
+.nav{grid-template-columns:repeat(5,1fr)}.drawer{position:absolute;top:0;bottom:0;left:0;width:92%;background:var(--card);border-right:2px solid var(--ink);z-index:6;padding:14px;overflow:auto}.scrim{position:absolute;inset:0;background:rgba(0,0,0,.45);border:0;z-index:5}.avatar{width:84px;height:84px;border-radius:50%;background:var(--teal);color:#fff;display:flex;align-items:center;justify-content:center;font-size:2rem;font-weight:700;margin:0 auto 8px}
+/* ==========================================================
+   7. ALERT FILTERS & CONTACTS
+   Two-column helpers, filter drawer columns (.fcols), filter bar, contact rows.
+   ========================================================== */
+.cols2,.chips.cols2{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.cols2>button,.chips.cols2>button{margin:0;width:100%;text-align:left}
+.fcols{display:grid;grid-template-columns:1fr 1fr;gap:10px;align-items:start}.fcols .col{display:flex;flex-direction:column;gap:6px;min-width:0}.fcols .q{font-size:.85rem;padding:6px 8px;text-align:left}
+.fbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0 4px}.fbar .btn{margin:0}
+.btn.s[aria-pressed=true]{background:var(--teal);border-color:var(--teal);color:#fff}
+.contact{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:56px;color:var(--ink);text-decoration:none}
+.contact .cname{font-weight:700}.contact .cnum{font-weight:700;font-size:1.1rem;color:var(--teal);white-space:nowrap}

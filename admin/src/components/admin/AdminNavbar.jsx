@@ -1,11 +1,11 @@
 import { useEffect, useRef } from 'react';
 import { Menu, Search, Bell, RotateCw } from 'lucide-react';
 
-const greet = () => { const h = new Date().getHours(); return h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening'; };
-const firstName = (a) => {
-  const n = a?.full_name || (a?.email || '').split('@')[0].replace(/[._\d]+/g, ' ').trim();
-  const f = (n.split(/\s+/)[0] || 'there');
-  return f.charAt(0).toUpperCase() + f.slice(1);
+// "Welcome, <name>": the name saved on the account (shown as it was entered), or the start of the e-mail address if none was saved.
+const who = (a) => {
+  const saved = (a?.full_name || '').trim();
+  if (saved) return saved;
+  return (a?.email || '').split('@')[0].replace(/[._\d]+/g, ' ').trim().replace(/\b\w/g, (c) => c.toUpperCase());
 };
 
 export default function AdminNavbar({ title, home, query, setQuery, pending, onMenu, admin, synced, onRefresh }) {
@@ -20,7 +20,7 @@ export default function AdminNavbar({ title, home, query, setQuery, pending, onM
     <header className="flex flex-wrap items-center gap-3 px-5 pb-2 pt-5 lg:px-7">
       <button className="rounded-xl border bg-white p-2 lg:hidden" onClick={onMenu} aria-label="Menu"><Menu size={20} /></button>
       <div className="mr-auto">
-        <h1 className="text-[22px] font-extrabold tracking-tight">{home ? `${greet()}, ${firstName(admin)}` : title}</h1>
+        <h1 className="text-[22px] font-extrabold tracking-tight">{home ? (who(admin) ? `Welcome, ${who(admin)}` : 'Welcome') : title}</h1>
         <p className="text-[12.5px] text-slate-500">{date} · {pending ? `${pending} report${pending > 1 ? 's' : ''} waiting for review` : 'Nothing waiting for review'}</p>
       </div>
       <label className="relative order-last w-full sm:order-none sm:w-80">

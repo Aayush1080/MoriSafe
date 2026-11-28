@@ -1,4 +1,6 @@
 .env
+firebase-key.json
+*firebase-adminsdk*.json
 __pycache__/
 .pytest_cache/
 devstack/.env.devstack

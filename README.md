@@ -2,7 +2,7 @@
 
 Community incident reporting and public alerts for Mauritius. Citizens report hazards (fire, accident,
 flooding, falling debris, other) with a photo and location from their phone; administrators review each
-report; approved reports appear in the public Alerts list and Map for 20 hours.
+report; approved reports appear in the public Alerts list and Map for 48 hours.
 
 MoriSafe is not an emergency dispatch service. In immediate danger, call 999 (Police), 114 (SAMU) or 115 (Fire).
 
@@ -144,8 +144,9 @@ iOS: `npx cap add ios` on a Mac, then open in Xcode; the code is platform-neutra
 4. Laptop: dashboard → sign in → one incident "+1 merged", with both photos. Approve opens the review
    checklist; all six points must be ticked. The history shows who approved it and when.
 5. Phone: Alerts → the incident appears with its photo and type symbol; filter Citizens / Police;
-   Map shows type symbols plus police stations, hospitals and fire stations. Walk within 250 m of it and
-   the app asks "Is it still there?"; the dashboard shows the answers.
+   Map shows type symbols plus police stations, hospitals and fire stations. Come within 100 m of it and
+   the app asks "Is it still there?" (an optional photo taken on the spot can be added); the dashboard shows the answers
+   and the photos, and reviewers get an alert once 10 people say it is gone.
 6. Dashboard → Mark resolved: the incident and its photos are deleted.
 
 ## API
@@ -155,7 +156,7 @@ All responses are JSON. Errors always look like `{"error": {"code": "...", "mess
 | Method & path | Who | What |
 |---|---|---|
 | `GET /api/health` | anyone | Server and database status |
-| `GET /api/reports` | anyone | Approved reports published in the last 20 h. Filters: `category`, `town`, `near_lat`+`near_lng`+`radius_km`. Includes `server_time`, `older` (over 12 h) and a signed `photo_url` (valid 1 h) |
+| `GET /api/reports` | anyone | Approved reports published in the last 48 h. Filters: `category`, `town`, `near_lat`+`near_lng`+`radius_km`. Includes `server_time`, `older` (over 24 h) and a signed `photo_url` (valid 1 h) |
 | `GET /api/reports/{id}` | anyone | One public report; 404 if pending, rejected, resolved, archived or expired |
 | `POST /api/reports` | signed-in citizen | Multipart: `category`, `custom_category` (Other), `location_name`, `latitude`, `longitude`, `observed_time` (HH:MM), `description`, `photo`, `client_ref`, `confirm_distinct`, `merge_into`. Needs `X-Human-Proof`. Saved as **pending**. Same type within 500 m: merged into a pending incident, or 409 `possible_duplicate` for a published one |
 | `POST /api/reports/{id}/feedback` | anyone | `{"still_there": true/false}` from someone passing near a published incident |
@@ -194,7 +195,7 @@ published text is sent, and results are cached in `public.translations`.
 `observed_at`, `reviewed_by`, `reviewed_at`, `updated_at`, `reporter_hash`, `client_ref`, and the statuses
 `resolved` and `archived`. New tables: `report_photos` (storage path, MIME type, size, dimensions, SHA-256),
 `report_audit` (who did what, old and new status, changed fields), `devices` (notification choices; location
-rounded to about 1 km, stored only if "notify me within 10 km" is on). Existing rows are backfilled: "Other"
+rounded to about 1 km, stored only if "notify me within 1 km" is on). Existing rows are backfilled: "Other"
 text moved into `custom_category`, photo URLs turned into storage paths, missing `approved_at` filled.
 
 ## Security
@@ -219,7 +220,7 @@ text moved into `custom_category`, photo URLs turned into storage paths, missing
 ## Notifications
 
 - **In-app alerts work now.** The app checks for newly approved reports every minute and when reopened,
-  and shows a notification matching the Urgent / Warning / Information and "within 10 km" choices in Profile.
+  and shows a notification matching the Urgent / Warning / Information and "within 1 km" choices in Profile.
   On a phone this only happens while the app is open or recently backgrounded.
 - **Background push needs Firebase** (cannot be configured without your account):
   1. Firebase console → add an Android app with package `mu.morisafe.app` → download `google-services.json`

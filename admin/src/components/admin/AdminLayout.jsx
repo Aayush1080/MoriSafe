@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Outlet, useLocation } from 'react-router-dom';
-import { ShieldCheck } from 'lucide-react';
+import { Outlet, useLocation, useNavigate } from 'react-router-dom';
+import { ShieldCheck, WifiOff } from 'lucide-react';
 import AdminSidebar from './AdminSidebar';
 import AdminNavbar from './AdminNavbar';
 import ReportDetailsModal from './ReportDetailsModal';
 import ConfirmActionModal from './ConfirmActionModal';
 import { session, setOnExpired } from '../../lib/api';
+import { startPush } from '../../lib/push';
 import { login, logout, me, fetchAllReports, setStatus, deleteReport, updateReport, mergeReport, unmergeReport, computeStats } from '../../services/adminService';
 
 const TITLES = { '/admin': 'Overview', '/admin/reports': 'Review queue', '/admin/map': 'Incident map', '/admin/analytics': 'Analytics', '/admin/users': 'Citizen Accounts', '/admin/settings': 'Settings' };
@@ -39,16 +40,23 @@ function Login({ onDone, notice }) {
 
 export default function AdminLayout() {
   const { pathname } = useLocation();
-  const [admin, setAdmin] = useState(null), [checking, setChecking] = useState(true), [notice, setNotice] = useState('');
+  const navigate = useNavigate();
+  const [admin, setAdmin] = useState(null), [checking, setChecking] = useState(true), [notice, setNotice] = useState(''), [offline, setOffline] = useState(false);
   const [reports, setReports] = useState([]), [loading, setLoading] = useState(true), [error, setError] = useState(''), [synced, setSynced] = useState(null);
   const [query, setQuery] = useState(''), [menu, setMenu] = useState(false);
   const [selected, setSelected] = useState(null), [action, setAction] = useState(null), [busy, setBusy] = useState(false), [toast, setToast] = useState(null);
 
+  // A saved sign-in is checked with the server. If the server just cannot be reached, keep the sign-in and offer a retry
+  // instead of dropping the reviewer back to the password screen.
+  const check = useCallback(() => {
+    setChecking(true); setOffline(false);
+    me().then((d) => setAdmin(d.admin)).catch((e) => { if (e.status !== 401) setOffline(true); }).finally(() => setChecking(false));
+  }, []);
   useEffect(() => {
     setOnExpired((msg) => { setAdmin(null); setNotice(msg || 'Your session expired. Sign in again.'); });
     if (!session.get()) { setChecking(false); return; }
-    me().then((d) => setAdmin(d.admin)).catch(() => {}).finally(() => setChecking(false));
-  }, []);
+    check();
+  }, [check]);
 
   const load = useCallback(async (quiet) => {
     if (!quiet) setLoading(true);
@@ -62,6 +70,11 @@ export default function AdminLayout() {
     const timer = setInterval(() => load(true), 30000); // new submissions appear without reloading
     return () => clearInterval(timer);
   }, [admin, load]);
+
+  // Android app: alert this phone when a new report needs review. Tapping the alert opens the review queue.
+  useEffect(() => {
+    if (admin) startPush({ onOpen: (d) => { navigate('/admin/reports'); if (d && d.kind === 'gone' && d.report_id) setSelected({ id: d.report_id }); }, onReceive: () => load(true) }); // "may be gone" opens that report
+  }, [admin, load, navigate]);
 
   const notify = (type, text) => { setToast({ type, text }); setTimeout(() => setToast(null), 4000); };
   const ask = (type, report) => setAction({ type, report });
@@ -98,6 +111,17 @@ export default function AdminLayout() {
   async function signOut() { await logout(); setAdmin(null); setReports([]); setNotice(''); }
 
   if (checking) return <div className="grid min-h-screen place-items-center text-slate-500">Checking your session…</div>;
+  if (offline && !admin) return (
+    <div className="grid min-h-screen place-items-center bg-[#eef2f8] p-6 text-center">
+      <div className="w-full max-w-sm space-y-3 rounded-3xl bg-white p-7 shadow-2xl shadow-slate-900/10">
+        <WifiOff className="mx-auto text-slate-400" size={36} />
+        <h1 className="text-xl font-extrabold">Cannot reach the server</h1>
+        <p className="text-sm text-slate-500">You are still signed in. Check your internet connection, and that the MoriSafe server is running, then try again.</p>
+        <button onClick={check} className="brand-grad h-12 w-full rounded-xl font-bold text-white shadow-lg shadow-blue-600/30">Try again</button>
+        <button onClick={() => { session.clear(); setOffline(false); }} className="h-10 w-full text-sm font-semibold text-slate-500">Sign in as someone else</button>
+      </div>
+    </div>
+  );
   if (!admin) return <Login notice={notice} onDone={(a) => { setNotice(''); setAdmin(a); }} />;
   const stats = computeStats(reports);
   const current = reports.find((r) => r.id === selected?.id) || null;

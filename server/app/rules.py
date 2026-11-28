@@ -5,6 +5,7 @@ import hashlib
 import io
 import math
 import re
+import time
 import unicodedata
 import uuid
 import warnings
@@ -30,8 +31,10 @@ SOURCES = ("citizen", "police")
 TOWNS = ("Port Louis", "Curepipe", "Quatre Bornes", "Vacoas-Phoenix", "Rose Hill", "Beau Bassin", "Mahébourg",
          "Flic en Flac", "Grand Baie", "Triolet", "Goodlands", "Moka", "Centre de Flacq", "Saint Pierre", "Souillac")
 LAT_MIN, LAT_MAX, LNG_MIN, LNG_MAX = -20.65, -19.85, 57.18, 58.1  # same box as the DB constraint
-CURRENT_HOURS, OLDER_HOURS = 20, 12   # public for 20 h after approval, dimmed after 12 h
-DUPLICATE_KM, NEAR_KM = 0.5, 10
+CURRENT_HOURS, OLDER_HOURS = 48, 24   # public for 48 h after approval, dimmed after 24 h
+DUPLICATE_KM, NEAR_KM = 0.5, 1
+FEEDBACK_KM = 0.15   # "is it still there?" answers must come from within ~100 m (the app asks at 100 m; GPS slack)
+GONE_ALERT_AT = 10   # this many "it is gone" answers alert the reviewers
 
 
 def now_utc() -> datetime:
@@ -167,16 +170,53 @@ def remove_photos(paths: list[str], strict: bool = False) -> None:
             raise ApiError(502, "storage_unavailable", "The photo could not be removed from storage, so nothing was deleted. Try again.")
 
 
+_URL_CACHE: dict[tuple[str, int], tuple[str, float]] = {}
+
+
 def signed_urls(paths: list[str], expires_s: int) -> dict[str, str]:
+    """Signed photo links. Each link is reused until half of its lifetime has passed, so a list request does not have to
+    ask the storage service again (that round trip was a large part of the time the app took to show alerts)."""
     paths = [p for p in dict.fromkeys(paths) if p]
     if not paths:
         return {}
+    now = time.time()
+    out: dict[str, str] = {}
+    missing = []
+    for p in paths:
+        hit = _URL_CACHE.get((p, expires_s))
+        if hit and hit[1] > now:
+            out[p] = hit[0]
+        else:
+            missing.append(p)
+    if not missing:
+        return out
     try:
-        res = db().storage.from_(settings().photo_bucket).create_signed_urls(paths, expires_s)
+        res = db().storage.from_(settings().photo_bucket).create_signed_urls(missing, expires_s)
     except Exception as exc:
         log.error("signing photo URLs failed: %s", exc)
-        return {}
-    return {r["path"]: r["signedURL"] for r in res if r.get("signedURL") and not r.get("error")}
+        return out
+    for r in res:
+        if r.get("signedURL") and not r.get("error"):
+            out[r["path"]] = r["signedURL"]
+            _URL_CACHE[(r["path"], expires_s)] = (r["signedURL"], now + expires_s * 0.5)
+    if len(_URL_CACHE) > 4000:
+        for k in [k for k, v in _URL_CACHE.items() if v[1] <= now]:
+            _URL_CACHE.pop(k, None)
+    return out
+
+
+def feedback_photo_paths(ids: list[str]) -> list[str]:
+    """Storage paths of the photos people attached to "is it still there?" answers about these reports.
+    Never raises: if the column does not exist yet (migration 004 not run) there are simply none."""
+    out: list[str] = []
+    try:
+        for i in range(0, len(ids), 150):
+            for f in db().table("report_feedback").select("photo_path").in_("report_id", ids[i:i + 150]).execute().data:
+                if f.get("photo_path"):
+                    out.append(f["photo_path"])
+    except Exception as exc:
+        log.warning("could not list confirmation photos: %s", exc)
+    return out
 
 
 # ---------------------------------------------------------------- serialisation

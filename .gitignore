@@ -27,3 +27,7 @@ app/android/*.jks
 server/firebase-key.json
 *firebase*key*.json
 .env.android
+
+# Firebase app config for the admin app, and update zips made for the tablet
+admin/google-services.json
+/MoriSafe-update*.zip

@@ -32,11 +32,11 @@ function MiniMap({ lat, lng, category, others, editable, onPick }) {
 }
 
 export default function ReportDetailsModal({ report: r, reports = [], onClose, ask, onSave, onMerge, onUnmerge, can }) {
-  const [audit, setAudit] = useState(null), [form, setForm] = useState(null), [busy, setBusy] = useState(false), [err, setErr] = useState('');
+  const [audit, setAudit] = useState(null), [confirmPhotos, setConfirmPhotos] = useState([]), [form, setForm] = useState(null), [busy, setBusy] = useState(false), [err, setErr] = useState('');
   const dups = r.duplicates || [];
   useEffect(() => {
     let live = true;
-    fetchReport(r.id).then((d) => live && setAudit(d.audit)).catch(() => live && setAudit([]));
+    fetchReport(r.id).then((d) => { if (live) { setAudit(d.audit); setConfirmPhotos(d.report?.confirmation_photos || []); } }).catch(() => live && setAudit([]));
     return () => { live = false; };
   }, [r.id, r.updated_at, r.status, dups.length]);
 
@@ -97,6 +97,16 @@ export default function ReportDetailsModal({ report: r, reports = [], onClose, a
                 {photos.length > 1 && <span className="absolute bottom-1 left-1 rounded bg-black/60 px-1.5 text-[10px] text-white">{p.from}</span>}
               </a>
             )) : <div className="rounded-lg bg-slate-100 p-6 text-center text-sm text-slate-400">No photograph uploaded</div>}
+            {confirmPhotos.length > 0 && (
+              <div className={photos.length > 1 ? 'col-span-2' : 'mt-2'}>
+                <p className="mb-1 text-[11.5px] font-bold text-slate-500">Taken by people nearby when they answered “Is it still there?”</p>
+                <div className="grid grid-cols-3 gap-2">
+                  {confirmPhotos.map((u, i) => (
+                    <a key={u} href={u} target="_blank" rel="noreferrer" className="block"><img src={u} alt={`Confirmation photo ${i + 1}`} className="h-20 w-full rounded-lg bg-slate-100 object-cover" /></a>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
           <div>
             <MiniMap lat={lat} lng={lng} category={r.category} others={dups} editable={editing} onPick={pick} />

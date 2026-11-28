@@ -1,9 +1,11 @@
 """FastAPI application: error format, CORS, security headers, request size guard, logging."""
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import time
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -16,6 +18,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 load_dotenv()
 
+from . import cleanup  # noqa: E402
 from .core import ApiError, log, settings  # noqa: E402
 from .routes import router  # noqa: E402
 
@@ -31,9 +34,24 @@ def error_response(status: int, code: str, message: str, details=None, headers=N
     return JSONResponse({"error": {"code": code, "message": message, "details": details}}, status_code=status, headers=headers)
 
 
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    """While the server runs, reviewed reports older than AUTO_DELETE_HOURS (48) are deleted every few minutes."""
+    task = asyncio.create_task(cleanup.run_forever()) if cleanup.retention_hours() > 0 else None
+    if task is None:
+        log.info("automatic deletion of old reports is off (AUTO_DELETE_HOURS=0)")
+    try:
+        yield
+    finally:
+        if task:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+
 def create_app() -> FastAPI:
     s = settings()  # fails fast with a clear message if the environment is incomplete
-    app = FastAPI(title="MoriSafe API", version="1.0.0",
+    app = FastAPI(title="MoriSafe API", version="1.0.0", lifespan=lifespan,
                   description="Hazard reporting for Mauritius. Public routes need no account; /api/admin/* need an admin session.")
 
     @app.exception_handler(ApiError)

@@ -15,7 +15,7 @@ const fmtMin = (ms) => (ms == null ? '—' : ms < 3600e3 ? `${Math.max(1, Math.r
 function Spark({ data, color }) {
   const max = Math.max(1, ...data), w = 92, h = 34;
   const pts = data.map((v, i) => `${(i / (data.length - 1)) * w},${h - 3 - (v / max) * (h - 8)}`).join(' ');
-  return <svg width={w} height={h} className="absolute bottom-4 right-4" aria-hidden="true"><polyline points={pts} fill="none" stroke={color} strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" /></svg>;
+  return <svg width={w} height={h} className="absolute bottom-4 right-4 max-[520px]:hidden" aria-hidden="true"><polyline points={pts} fill="none" stroke={color} strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" /></svg>;
 }
 function Kpi({ icon: Icon, tone, label, value, note, noteTone, data, color }) {
   return (
@@ -48,7 +48,7 @@ function Activity({ reports }) {
   }, [reports]);
   return (
     <div className="rounded-2xl border border-slate-200/70 bg-white p-4 shadow-sm">
-      <div className="mb-2 flex items-center gap-2"><h2 className="text-[15.5px] font-extrabold">Activity</h2><span className="text-xs font-semibold text-slate-500">Latest admin actions</span></div>
+      <div className="mb-2 flex items-center gap-2"><h2 className="text-[15.5px] font-extrabold">Activity</h2><span className="text-xs font-semibold text-slate-500">Latest admin actions · newest 100 kept</span></div>
       {items === null ? <p className="py-4 text-sm text-slate-400">Loading…</p> : !items.length ? <p className="py-4 text-sm text-slate-400">No actions yet.</p> : (
         <ul>
           {items.map((a) => {
@@ -87,14 +87,16 @@ export default function Admin() {
   }, [reports]);
   return (
     <>
-      <div className="grid gap-3.5 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-4 xl:grid-cols-[minmax(0,1fr)_380px]">
+        <div className="min-w-0 space-y-4">
+        <div className="grid grid-cols-2 gap-3.5">
         <Kpi icon={Hourglass} tone="bg-orange-50 text-orange-600" label="Waiting for review" value={stats.pending} note={k.newHour ? `${k.newHour} new in the last hour` : 'No new reports this hour'} noteTone="text-orange-700" data={k.sp1} color="#f97316" />
-        <Kpi icon={Radio} tone="bg-emerald-50 text-emerald-600" label="Live on the app" value={k.live} note="Published, under 20 h old" noteTone="text-emerald-700" data={k.sp2} color="#10b981" />
+        <Kpi icon={Radio} tone="bg-emerald-50 text-emerald-600" label="Live on the app" value={k.live} note="Published, under 48 h old" noteTone="text-emerald-700" data={k.sp2} color="#10b981" />
         <Kpi icon={Layers} tone="bg-violet-50 text-violet-600" label="Duplicates merged" value={k.merged} note={`Saved ${k.merged} separate review${k.merged === 1 ? '' : 's'}`} noteTone="text-violet-700" data={k.sp3} color="#8b5cf6" />
         <Kpi icon={Zap} tone="bg-blue-50 text-blue-600" label="Median review time" value={fmtMin(k.med)} note={k.reviewedN ? `Across ${k.reviewedN} reviewed report${k.reviewedN === 1 ? '' : 's'}` : 'No reviews yet'} noteTone="text-blue-700" data={k.sp4} color="#3b82f6" />
-      </div>
-      <div className="grid grid-cols-[minmax(0,1fr)] gap-4 xl:grid-cols-[minmax(0,1fr)_380px]">
+        </div>
         <ReportsTable reports={reports} query={query} view={view} ask={ask} can={can} defaultStatus="pending" title="Review queue" compact />
+        </div>
         <div className="space-y-4">
           <div className="rounded-2xl border border-slate-200/70 bg-white p-4 shadow-sm">
             <div className="mb-3 flex items-center gap-2"><h2 className="text-[15.5px] font-extrabold">Live map</h2><span className="mr-auto text-xs font-semibold text-slate-500">Incidents & emergency services</span><Link to="/admin/map" className="text-xs font-bold text-blue-600">Open</Link></div>

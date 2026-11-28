@@ -39,10 +39,12 @@ class Settings:
     allowed_origins: tuple[str, ...]
     photo_bucket: str
     session_hours: float
+    remember_hours: float
     max_upload_bytes: int
     firebase_credentials: str | None
     rate_limits: bool
     human_check: bool
+    audit_keep: int
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -60,10 +62,12 @@ class Settings:
             allowed_origins=tuple(origins or DEFAULT_ORIGINS),
             photo_bucket=os.getenv("PHOTO_BUCKET", "report-photos"),
             session_hours=float(os.getenv("ADMIN_SESSION_HOURS", "8")),
+            remember_hours=float(os.getenv("ADMIN_REMEMBER_DAYS", "30")) * 24,
             max_upload_bytes=int(os.getenv("MAX_UPLOAD_MB", "10")) * 1024 * 1024,
             firebase_credentials=os.getenv("FIREBASE_SERVICE_ACCOUNT") or None,
             rate_limits=os.getenv("RATE_LIMITS", "on").lower() != "off",
             human_check=os.getenv("HUMAN_CHECK", "on").lower() != "off",
+            audit_keep=int(os.getenv("AUDIT_KEEP", "100")),
         )
 
 
@@ -78,6 +82,24 @@ def db() -> Client:
     (supabase-py would then reuse the signed-in user's token for every query)."""
     s = settings()
     return create_client(s.supabase_url, s.service_key)
+
+
+def prune_audit() -> int:
+    """Keeps only the newest AUDIT_KEEP rows of the admin audit log (default 100; 0 keeps everything) and deletes the
+    older ones for good. Called after every audit write. Never raises: the action being logged already happened.
+    Returns how many rows were deleted."""
+    try:
+        keep = settings().audit_keep
+        if keep <= 0:
+            return 0
+        # The id of the keep-th newest row; everything with a smaller id is older. (ids only ever increase)
+        edge = db().table("report_audit").select("id").order("id", desc=True).range(keep - 1, keep - 1).execute().data
+        if not edge:
+            return 0  # fewer rows than the limit
+        return len(db().table("report_audit").delete().lt("id", edge[0]["id"]).execute().data or [])
+    except Exception as exc:
+        log.error("audit log trim failed: %s", exc)
+        return 0
 
 
 # ---------------------------------------------------------------- errors
@@ -170,7 +192,10 @@ def load_admin(user_id: str) -> Admin | None:
     if not rows:
         return None
     r = rows[0]
-    return Admin(id=r["user_id"], email=r.get("email"), full_name=r.get("full_name"), role=r.get("role") or "admin")
+    role = r.get("role") or "admin"
+    if role == "superadmin":  # the role was removed: it had the same powers as admin
+        role = "admin"
+    return Admin(id=r["user_id"], email=r.get("email"), full_name=r.get("full_name"), role=role)
 
 
 def supabase_password_login(email: str, password: str) -> str | None:
@@ -194,10 +219,12 @@ def supabase_password_login(email: str, password: str) -> str | None:
     raise ApiError(502, "auth_unavailable", "The sign-in service is unavailable. Try again shortly.")
 
 
-def issue_admin_token(admin: Admin) -> dict:
+def issue_admin_token(admin: Admin, remember: bool = False) -> dict:
+    """remember=True is what the Android admin app asks for: it keeps the sign-in for ADMIN_REMEMBER_DAYS so
+    reviewers do not retype the password. The browser dashboard keeps the short ADMIN_SESSION_HOURS session."""
     s = settings()
     now = int(time.time())
-    exp = now + int(s.session_hours * 3600)
+    exp = now + int((s.remember_hours if remember else s.session_hours) * 3600)
     token = jwt.encode({"sub": admin.id, "role": admin.role, "typ": "morisafe-admin", "iat": now, "exp": exp,
                         "jti": secrets.token_hex(16)}, s.app_secret, algorithm="HS256")
     return {"token": token, "expires_at": exp, "admin": admin.public()}

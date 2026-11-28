@@ -36,21 +36,27 @@ const headers = (extra = {}) => ({ 'X-Device-Id': deviceId(), ...(TOKEN ? { Auth
 
 const OFFLINE = 'Cannot reach the MoriSafe server. Check your internet connection and try again.';
 
-async function request(path, { method = 'GET', json, timeout = 20000, extra } = {}) {
-  const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), timeout);
+async function request(path, { method = 'GET', json, form, timeout = 20000, extra } = {}) {
   let res;
-  try {
-    res = await fetch(BASE + path, {
-      method,
-      headers: headers({ ...(json !== undefined ? { 'Content-Type': 'application/json' } : {}), ...extra }),
-      body: json !== undefined ? JSON.stringify(json) : undefined,
-      signal: ctl.signal,
-    });
-  } catch (e) {
-    throw new ApiError(0, 'network_error', OFFLINE);
-  } finally {
-    clearTimeout(timer);
+  // A failed read is retried quietly (twice) before the app reports that the server cannot be reached: a connection that
+  // is just waking up usually answers the second time, and the person never sees an error.
+  for (let attempt = 0; ; attempt++) {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), timeout);
+    try {
+      res = await fetch(BASE + path, {
+        method,
+        headers: headers({ ...(json !== undefined ? { 'Content-Type': 'application/json' } : {}), ...extra }),
+        body: json !== undefined ? JSON.stringify(json) : form,
+        signal: ctl.signal,
+      });
+      break;
+    } catch (e) {
+      if (method !== 'GET' || attempt >= 2) throw new ApiError(0, 'network_error', OFFLINE);
+      await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
+    } finally {
+      clearTimeout(timer);
+    }
   }
   const data = res.status === 204 ? null : await res.json().catch(() => null);
   if (!res.ok) {
@@ -60,17 +66,29 @@ async function request(path, { method = 'GET', json, timeout = 20000, extra } = 
   return data;
 }
 
+/* Opens the connection (DNS, TLS, tunnel) while the app is still starting, so the first real request is quicker. */
+export const warm = () => { try { fetch(BASE + '/api/health', { cache: 'no-store' }).catch(() => {}); } catch (e) {} };
+
 /* Proof of work for sign-up, sign-in and reports ("X-Human-Proof" header). */
 export async function humanProof(purpose) {
   const c = await request('/api/auth/challenge?purpose=' + purpose);
   return c.enabled ? solve(c.challenge, c.bits) : '';
 }
 
-export const listReports = (lang) => request('/api/reports' + (lang ? '?lang=' + encodeURIComponent(lang) : ''));
+export const listReports = (lang) => request('/api/reports' + (lang ? '?lang=' + encodeURIComponent(lang) : ''), { timeout: 12000 });
 export const myReports = () => request('/api/reports/mine');
 export const registerDevice = (body) => request('/api/devices', { method: 'PUT', json: body });
 export const forgetDevice = () => request('/api/devices', { method: 'DELETE' });
-export const sendFeedback = (id, stillThere) => request(`/api/reports/${id}/feedback`, { method: 'POST', json: { still_there: stillThere } });
+/* "Is it still there?" answer, sent with where the person is (the server accepts it only within about 100 m of the incident)
+   and, optionally, a photo taken on the spot. */
+export function sendFeedback(id, stillThere, here, photo) {
+  const f = new FormData();
+  f.append('still_there', String(stillThere));
+  f.append('my_latitude', String(here.lat));
+  f.append('my_longitude', String(here.lng));
+  if (photo) f.append('photo', photo, 'photo.jpg');
+  return request(`/api/reports/${id}/feedback`, { method: 'POST', form: f, timeout: 60000 });
+}
 
 export const register = (body, proof) => request('/api/auth/register', { method: 'POST', json: body, extra: { 'X-Human-Proof': proof } });
 export const login = (body, proof) => request('/api/auth/login', { method: 'POST', json: body, extra: { 'X-Human-Proof': proof } });

@@ -1,20 +1,26 @@
-// Single place where the dashboard talks to the MoriSafe API. The session token lives in sessionStorage
-// (cleared when the tab closes). Every admin request is checked by the server; hiding a button is only UX.
+// Single place where the dashboard talks to the MoriSafe API. In a browser the session token lives in sessionStorage
+// (cleared when the tab closes). In the Android app it is kept on the phone so reviewers sign in once; the server then
+// issues a long session (ADMIN_REMEMBER_DAYS) and still re-checks public.admins on every request, so removing an
+// administrator cuts them off at once. Every admin request is checked by the server; hiding a button is only UX.
+import { Capacitor } from '@capacitor/core';
+
+export const isApp = Capacitor.isNativePlatform();
 // Unset in a production build = same server that served the dashboard (the deployed server serves it at /admin).
 const BASE = (import.meta.env.VITE_API_URL || (import.meta.env.DEV ? 'http://localhost:8000' : '')).replace(/\/$/, '');
 const KEY = 'morisafe_admin_session';
+const store = () => (isApp ? localStorage : sessionStorage);
 
 export const session = {
   get() {
     try {
-      const s = JSON.parse(sessionStorage.getItem(KEY));
+      const s = JSON.parse(store().getItem(KEY));
       return s && s.expires_at * 1000 > Date.now() ? s : null;
     } catch {
       return null;
     }
   },
-  set(s) { sessionStorage.setItem(KEY, JSON.stringify(s)); },
-  clear() { sessionStorage.removeItem(KEY); },
+  set(s) { try { store().setItem(KEY, JSON.stringify(s)); } catch { /* storage unavailable: the sign-in just will not be remembered */ } },
+  clear() { try { store().removeItem(KEY); } catch { /* nothing to clear */ } },
 };
 
 export class ApiError extends Error {
@@ -27,16 +33,25 @@ export class ApiError extends Error {
 let onExpired = () => {};
 export const setOnExpired = (fn) => { onExpired = fn; };
 
+// Opens the connection (DNS, TLS, tunnel) while the app is still starting, so the first real request is quicker.
+export const warm = () => { try { fetch(`${BASE}/api/health`, { cache: 'no-store' }).catch(() => {}); } catch { /* ignore */ } };
+
 export async function api(path, { method = 'GET', body, auth = true } = {}) {
   const headers = { Accept: 'application/json' };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   const s = session.get();
   if (auth && s) headers.Authorization = `Bearer ${s.token}`;
   let res;
-  try {
-    res = await fetch(BASE + path, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined });
-  } catch {
-    throw new ApiError(0, 'network_error', `Cannot reach the MoriSafe server at ${BASE}. Check that it is running.`);
+  // A failed read is retried quietly (twice) before "cannot reach the server" is shown: a connection that is just waking
+  // up usually answers the second time. Changes (POST, PATCH, DELETE) are never repeated automatically.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      res = await fetch(BASE + path, { method, headers, body: body !== undefined ? JSON.stringify(body) : undefined });
+      break;
+    } catch {
+      if (method !== 'GET' || attempt >= 2) throw new ApiError(0, 'network_error', `Cannot reach the MoriSafe server at ${BASE}. Check that it is running.`);
+      await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
+    }
   }
   const data = res.status === 204 ? null : await res.json().catch(() => null);
   if (!res.ok) {

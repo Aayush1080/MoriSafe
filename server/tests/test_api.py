@@ -20,6 +20,7 @@ for _line in ENV.read_text().splitlines():
         _k, _v = _line.split("=", 1)
         os.environ[_k] = _v
 os.environ["FIREBASE_SERVICE_ACCOUNT"] = ""
+os.environ["AUTO_DELETE_HOURS"] = "0"  # the tests seed old reports on purpose; keep the automatic deletion off
 
 from fastapi.testclient import TestClient  # noqa: E402
 
@@ -324,13 +325,13 @@ def test_heic_and_transparent_png_are_converted_to_jpeg(client):
         assert Image.open(FILES / path).format == "JPEG"
 
 
-def test_public_window_is_20_hours_and_older_than_12_hours_is_flagged(client):
+def test_public_window_is_48_hours_and_older_than_24_hours_is_flagged(client):
     auth = login(client)
     rid = submit(client, *spot(), cat="Falling debris").json()["report"]["id"]
     set_status(client, auth, rid, "approved")
-    sql("update reports set approved_at = now() - interval '13 hours' where id = %s", rid)
+    sql("update reports set approved_at = now() - interval '25 hours' where id = %s", rid)
     assert public(client)[rid]["older"] is True
-    sql("update reports set approved_at = now() - interval '21 hours' where id = %s", rid)
+    sql("update reports set approved_at = now() - interval '49 hours' where id = %s", rid)
     assert rid not in public(client)
     near = client.get("/api/reports", params={"near_lat": -20.16, "near_lng": 57.50, "radius_km": 5}).json()["reports"]
     assert all(abs(x["latitude"] + 20.16) < 0.1 for x in near)
@@ -359,7 +360,7 @@ def test_device_registration_and_push_targeting(client):
     r = client.put("/api/devices", headers={"X-Device-Id": device}, json={"push_token": "tok-1", "platform": "android",
                "notify_info": True, "only_nearby": True, "latitude": -20.16234, "longitude": 57.50187})
     assert r.status_code == 200 and r.json()["push_server_configured"] is False
-    assert sql("select approx_lat::float, approx_lng::float from devices where push_token = 'tok-1'") == [(-20.16, 57.5)]
+    assert sql("select approx_lat::float, approx_lng::float from devices where push_token = 'tok-1'") == [(-20.162, 57.502)]
     devices = [
         {"push_token": "a", "notify_urgent": True, "only_nearby": False},
         {"push_token": "b", "notify_urgent": False, "only_nearby": False},

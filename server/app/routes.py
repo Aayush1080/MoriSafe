@@ -12,11 +12,12 @@ from pydantic import BaseModel, Field
 from . import push
 from .core import (Admin, ApiError, User, burn_password_time, check_password, client_ip, current_admin, current_user, db,
                    device_hash, hash_password, issue_admin_token, issue_challenge, issue_user_token, limiter, load_admin, log,
-                   nid_hash, nid_masked, optional_user, require, revoke, settings, supabase_password_login, user_from_row,
-                   validate_nid, verify_human, verify_password, USER_COLS)
+                   nid_hash, nid_masked, optional_user, prune_audit, require, revoke, settings, supabase_password_login,
+                   user_from_row, validate_nid, verify_human, verify_password, USER_COLS)
 from .rules import (CATEGORIES, CURRENT_HOURS, DUPLICATE_KM, STATUSES, TOWNS, admin_item, clean_text, distance_km,
                     in_mauritius, label, match_town, now_utc, observed_at_from_hhmm, parse_ts, photo_paths, process_photo,
                     public_item, remove_photos, signed_urls, store_photo)
+from .rules import FEEDBACK_KM, GONE_ALERT_AT, OLDER_HOURS, feedback_photo_paths  # noqa: E402
 from .translate import LANGS, translate_many
 
 router = APIRouter(prefix="/api")
@@ -85,7 +86,7 @@ def health():
 def list_public(response: Response, category: str | None = None, town: str | None = None,
                 source: Literal["citizen", "police"] | None = None, lang: str | None = None,
                 near_lat: float | None = None, near_lng: float | None = None, radius_km: float = Query(10, gt=0, le=60)):
-    """Approved reports published in the last 20 hours (one per incident: merged duplicates are hidden)."""
+    """Approved reports published in the last 48 hours (one per incident: merged duplicates are hidden)."""
     if category and category not in CATEGORIES:
         raise ApiError(422, "validation_error", "Unknown incident type.")
     now = now_utc()
@@ -101,7 +102,7 @@ def list_public(response: Response, category: str | None = None, town: str | Non
         items = [i for i in items if distance_km(near_lat, near_lng, i["latitude"], i["longitude"]) <= radius_km]
     _translate_items(items, lang)
     response.headers["Cache-Control"] = "no-store"
-    return {"server_time": now.isoformat(), "rules": {"current_hours": CURRENT_HOURS, "older_hours": 12},
+    return {"server_time": now.isoformat(), "rules": {"current_hours": CURRENT_HOURS, "older_hours": OLDER_HOURS},
             "reports": items}
 
 
@@ -157,6 +158,7 @@ def _duplicate_candidates(category: str, custom: str | None, lat: float, lng: fl
 def submit_report(
     request: Request,
     response: Response,
+    background: BackgroundTasks,
     category: str = Form(...),
     custom_category: str | None = Form(None),
     description: str | None = Form(None),
@@ -253,28 +255,57 @@ def submit_report(
         remove_photos([path])
         raise
     log.info("report %s submitted (pending%s)", rep["id"], f", merged into {duplicate_of}" if duplicate_of else "")
+    if not duplicate_of:  # a new incident to review (a report merged into an open incident adds no new work)
+        background.add_task(push.notify_admins_new_report, rep)
     return {"report": {"id": rep["id"], "status": "pending", "label": label(rep), "created_at": rep["created_at"],
                        "merged": bool(duplicate_of)}}
 
 
-class FeedbackIn(BaseModel):
-    still_there: bool
-
-
 @router.post("/reports/{report_id}/feedback")
-def report_feedback(report_id: uuid.UUID, body: FeedbackIn, request: Request,
+def report_feedback(report_id: uuid.UUID, request: Request, background: BackgroundTasks,
+                    still_there: bool = Form(...), my_latitude: float = Form(...), my_longitude: float = Form(...),
+                    photo: UploadFile | None = File(None),
                     x_device_id: str | None = Header(default=None), user: User | None = Depends(optional_user)):
-    """"Is it still there?" answer from someone passing near a published incident. One answer per person."""
+    """"Is it still there?" answer from someone standing within about 100 m of a published incident, with an optional
+    photo taken on the spot. One answer per person. When GONE_ALERT_AT people say it is gone, reviewers are alerted."""
     h = device_hash(x_device_id)
     voter = f"u:{user.id}" if user else f"d:{h}" if h else None
     if not voter:
         raise ApiError(400, "device_id_required", "X-Device-Id header with a UUID is required.")
     limiter.hit(f"feedback:{voter}", 30, 3600)
     limiter.hit(f"feedback:ip:{client_ip(request)}", 120, 3600)
-    if not _public_rows(report_id=str(report_id)):
+    rows = _public_rows(report_id=str(report_id))
+    if not rows:
         raise ApiError(404, "not_found", "This incident is no longer published.")
-    db().table("report_feedback").upsert({"report_id": str(report_id), "voter": voter, "still_there": body.still_there,
-                                          "created_at": now_utc().isoformat()}, on_conflict="report_id,voter").execute()
+    rep = rows[0]
+    if not in_mauritius(my_latitude, my_longitude) or distance_km(my_latitude, my_longitude, float(rep["latitude"]), float(rep["longitude"])) > FEEDBACK_KM:
+        raise ApiError(403, "feedback_too_far", "You need to be within 100 m of the incident to answer.")
+    path = None
+    if photo is not None and photo.filename:
+        limit = settings().max_upload_bytes
+        data = photo.file.read(limit + 1)
+        if len(data) > limit:
+            raise ApiError(413, "photo_too_large", f"The photo is larger than {limit // (1024 * 1024)} MB.")
+        path = store_photo(process_photo(data))
+    row = {"report_id": str(report_id), "voter": voter, "still_there": still_there, "created_at": now_utc().isoformat()}
+    if path:
+        row["photo_path"] = path
+    try:
+        prev = db().table("report_feedback").select("photo_path").eq("report_id", str(report_id)).eq("voter", voter).limit(1).execute().data
+    except Exception:
+        prev = []
+    try:
+        db().table("report_feedback").upsert(row, on_conflict="report_id,voter").execute()
+    except Exception:
+        if path:
+            remove_photos([path])
+        raise
+    if path and prev and prev[0].get("photo_path"):
+        remove_photos([prev[0]["photo_path"]])  # this person's earlier photo is replaced
+    if not still_there:
+        gone = len(db().table("report_feedback").select("voter").eq("report_id", str(report_id)).eq("still_there", False).execute().data)
+        if gone == GONE_ALERT_AT:
+            background.add_task(push.notify_admins_report_gone, rep, gone)
     return {"recorded": True}
 
 
@@ -385,8 +416,8 @@ def register_device(body: DeviceIn, request: Request, x_device_id: str | None = 
     cats = None if body.categories is None else [c for c in CATEGORIES if c in body.categories]
     near = body.only_nearby and in_mauritius(body.latitude, body.longitude)
     row = {"device_hash": h, "push_token": body.push_token, "platform": body.platform, "notify_categories": cats,
-           "only_nearby": body.only_nearby, "approx_lat": round(body.latitude, 2) if near else None,
-           "approx_lng": round(body.longitude, 2) if near else None, "language": body.language,
+           "only_nearby": body.only_nearby, "approx_lat": round(body.latitude, 3) if near else None,
+           "approx_lng": round(body.longitude, 3) if near else None, "language": body.language,
            "updated_at": now_utc().isoformat()}
     if body.push_token:  # a token moves with the phone: drop it from any older registration
         db().table("devices").update({"push_token": None}).eq("push_token", body.push_token).neq("device_hash", h).execute()
@@ -407,6 +438,7 @@ def forget_device(x_device_id: str | None = Header(default=None)):
 class LoginIn(BaseModel):
     email: str = Field(..., min_length=3, max_length=254)
     password: str = Field(..., min_length=1, max_length=200)
+    remember: bool = False  # the Android admin app sets this: a long session so reviewers sign in once
 
 
 @router.post("/admin/login")
@@ -422,7 +454,7 @@ def admin_login(body: LoginIn, request: Request):
         log.warning("login by non-admin account %s", user_id)
         raise ApiError(403, "not_admin", "This account is not an administrator.")
     _audit(admin, None, "login")
-    return issue_admin_token(admin)
+    return issue_admin_token(admin, remember=body.remember)
 
 
 @router.post("/admin/logout", status_code=204)
@@ -436,6 +468,28 @@ def admin_me(admin: Admin = Depends(current_admin)):
     return {"admin": admin.public()}
 
 
+class AdminDeviceIn(BaseModel):
+    push_token: str = Field(..., min_length=20, max_length=4096)
+    platform: Literal["android", "ios", "web"] | None = None
+
+
+@router.put("/admin/devices", status_code=204)
+def admin_register_device(body: AdminDeviceIn, admin: Admin = Depends(current_admin)):
+    """The admin app registers its push address so it is told when a new report needs review. A token that moves
+    to another administrator (shared phone) is reassigned, never duplicated."""
+    limiter.hit(f"admin-device:{admin.id}", 60, 3600)
+    db().table("admin_devices").upsert({"push_token": body.push_token, "admin_id": admin.id, "platform": body.platform,
+                                        "updated_at": now_utc().isoformat()}, on_conflict="push_token").execute()
+    return Response(status_code=204)
+
+
+@router.delete("/admin/devices", status_code=204)
+def admin_forget_device(body: AdminDeviceIn, admin: Admin = Depends(current_admin)):
+    """Called on sign-out: stops alerts going to this phone. Only removes a token that belongs to the caller."""
+    db().table("admin_devices").delete().eq("push_token", body.push_token).eq("admin_id", admin.id).execute()
+    return Response(status_code=204)
+
+
 def _audit(admin: Admin, report_id, action: str, old_status=None, new_status=None, changes=None) -> None:
     try:
         db().table("report_audit").insert({"report_id": str(report_id) if report_id else None, "admin_id": admin.id,
@@ -443,6 +497,8 @@ def _audit(admin: Admin, report_id, action: str, old_status=None, new_status=Non
                                            "new_status": new_status, "changes": changes}).execute()
     except Exception as exc:  # the action itself already succeeded; never fail it over the log
         log.error("audit write failed (%s %s): %s", action, report_id, exc)
+        return
+    prune_audit()  # only the newest AUDIT_KEEP entries are kept
 
 
 def _get_row(report_id) -> dict:
@@ -508,6 +564,8 @@ def _detail(report_id) -> dict:
     row = _get_row(report_id)
     rows = [row] + _children(report_id)
     item = _group_items(rows, signed_urls(photo_paths(rows), ADMIN_URL_TTL))[0]
+    # photos people took when answering "is it still there?" (only the reviewer sees them)
+    item["confirmation_photos"] = list(signed_urls(feedback_photo_paths([r["id"] for r in rows]), ADMIN_URL_TTL).values())
     return item
 
 
@@ -576,7 +634,7 @@ def _remove_group(admin: Admin, row: dict, action: str) -> int:
     """Deletes an incident with every report merged into it: photo objects first (no orphans), then the rows.
     The audit entry stays."""
     kids = _children(row["id"])
-    remove_photos(photo_paths([row] + kids), strict=True)
+    remove_photos(photo_paths([row] + kids) + feedback_photo_paths([row["id"]] + [k["id"] for k in kids]), strict=True)
     if kids:
         db().table("reports").delete().in_("id", [k["id"] for k in kids]).execute()
     db().table("reports").delete().eq("id", row["id"]).execute()
@@ -607,7 +665,7 @@ def admin_status(report_id: uuid.UUID, body: StatusIn, background: BackgroundTas
         if missing:
             raise ApiError(422, "checklist_incomplete", "Complete the review checklist before approving.", {"missing": missing})
         _validate_point(row["latitude"], row["longitude"])
-        patch.update(approved_at=now, rejection_reason=None)  # publication starts the 20-hour window
+        patch.update(approved_at=now, rejection_reason=None)  # publication starts the 48-hour window
         changes = {"checklist": "complete"}
     db().table("reports").update(patch).eq("id", str(report_id)).eq("status", row["status"]).execute()
     fresh = _get_row(report_id)
@@ -659,7 +717,7 @@ def admin_unmerge(report_id: uuid.UUID, admin: Admin = Depends(require("edit")))
 
 
 # ================================================================ admin: administrators (Settings page)
-ADMIN_ROLES = ("viewer", "moderator", "admin", "superadmin")
+ADMIN_ROLES = ("viewer", "moderator", "admin")
 
 
 def _gotrue(method: str, path: str, **kw):
@@ -685,18 +743,17 @@ def _auth_users() -> dict[str, dict]:
 def admin_admins(admin: Admin = Depends(require("read"))):
     rows = db().table("admins").select("user_id,email,full_name,role,created_at").order("created_at").execute().data
     auth = _auth_users()
-    return {"admins": [{**r, "role": r.get("role") or "admin", "email": r.get("email") or auth.get(r["user_id"], {}).get("email"),
+    return {"admins": [{**r, "role": "admin" if r.get("role") in (None, "superadmin") else r["role"], "email": r.get("email") or auth.get(r["user_id"], {}).get("email"),
                         "last_sign_in_at": auth.get(r["user_id"], {}).get("last_sign_in_at"), "you": r["user_id"] == admin.id}
                        for r in rows],
-            "roles": {"viewer": "Read only", "moderator": "Review and edit, cannot delete", "admin": "Everything, including accounts",
-                      "superadmin": "Everything, including accounts"}}
+            "roles": {"viewer": "Read only", "moderator": "Review and edit, cannot delete", "admin": "Everything, including accounts"}}
 
 
 class AdminCreateIn(BaseModel):
     email: str = Field(..., min_length=3, max_length=254)
     full_name: str | None = Field(None, max_length=80)
     password: str | None = Field(None, max_length=200)
-    role: Literal["viewer", "moderator", "admin", "superadmin"] = "moderator"
+    role: Literal["viewer", "moderator", "admin"] = "moderator"
 
 
 @router.post("/admin/admins", status_code=201)
@@ -707,8 +764,6 @@ def admin_add(body: AdminCreateIn, admin: Admin = Depends(require("users"))):
     email = body.email.strip().lower()
     if not _re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
         raise ApiError(422, "validation_error", "Enter a valid email address.", [{"field": "email", "message": "format"}])
-    if body.role == "superadmin" and admin.role != "superadmin":
-        raise ApiError(403, "forbidden", "Only a superadmin can add another superadmin.")
     name = clean_text(body.full_name, "Full name", 80) if body.full_name else None
     existing = next((u for u in _auth_users().values() if (u.get("email") or "").lower() == email), None)
     if existing:
@@ -732,7 +787,7 @@ def admin_add(body: AdminCreateIn, admin: Admin = Depends(require("users"))):
 
 
 class AdminRoleIn(BaseModel):
-    role: Literal["viewer", "moderator", "admin", "superadmin"]
+    role: Literal["viewer", "moderator", "admin"]
 
 
 def _other_admin(user_id: uuid.UUID, admin: Admin) -> dict:
@@ -741,16 +796,12 @@ def _other_admin(user_id: uuid.UUID, admin: Admin) -> dict:
     rows = db().table("admins").select("user_id,email,role").eq("user_id", str(user_id)).limit(1).execute().data
     if not rows:
         raise ApiError(404, "not_found", "Administrator not found.")
-    if (rows[0].get("role") == "superadmin") and admin.role != "superadmin":
-        raise ApiError(403, "forbidden", "Only a superadmin can change another superadmin.")
     return rows[0]
 
 
 @router.patch("/admin/admins/{user_id}")
 def admin_role(user_id: uuid.UUID, body: AdminRoleIn, admin: Admin = Depends(require("users"))):
     row = _other_admin(user_id, admin)
-    if body.role == "superadmin" and admin.role != "superadmin":
-        raise ApiError(403, "forbidden", "Only a superadmin can make someone a superadmin.")
     db().table("admins").update({"role": body.role}).eq("user_id", str(user_id)).execute()
     _audit(admin, None, "admin_role", None, None, {"email": row.get("email"), "from": row.get("role"), "to": body.role})
     return {"updated": True}

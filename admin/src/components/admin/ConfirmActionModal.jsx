@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { CHECKLIST } from '../../services/adminService';
 
 const CFG = {
-  approve: { title: 'Review checklist: approve and publish', btn: 'bg-green-600 hover:bg-green-700', text: "It appears in the public app's Alerts and Map for 20 hours, and opted-in phones are notified." },
+  approve: { title: 'Review checklist: approve and publish', btn: 'bg-green-600 hover:bg-green-700', text: "It appears in the public app's Alerts and Map for 48 hours, and opted-in phones are notified." },
   resolve: { title: 'Mark resolved', btn: 'bg-blue-600 hover:bg-blue-700', text: 'The incident is over. It is removed from the app and deleted, with every report merged into it and their photos. This cannot be undone; the audit log keeps a record.' },
   archive: { title: 'Archive report', btn: 'bg-slate-600 hover:bg-slate-700', text: 'Hidden from the public and kept for records.' },
   pending: { title: 'Move back to pending', btn: 'bg-orange-600 hover:bg-orange-700', text: 'Unpublishes the report until it is reviewed again.' },

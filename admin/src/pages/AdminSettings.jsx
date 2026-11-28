@@ -6,7 +6,7 @@ import { session } from '../lib/api';
 
 const card = 'rounded-2xl border border-slate-200/70 bg-white p-5 shadow-sm';
 const input = 'h-11 w-full rounded-xl border border-slate-200 px-3 text-sm outline-none focus:border-blue-500 focus:ring-4 focus:ring-blue-500/15';
-const ROLE_TONE = { superadmin: 'bg-indigo-50 text-indigo-800', admin: 'bg-blue-50 text-blue-700', moderator: 'bg-emerald-50 text-emerald-700', viewer: 'bg-slate-100 text-slate-600' };
+const ROLE_TONE = { admin: 'bg-blue-50 text-blue-700', moderator: 'bg-emerald-50 text-emerald-700', viewer: 'bg-slate-100 text-slate-600' };
 
 /* Settings: who can use this dashboard (administrators) and a way into the citizen accounts. */
 export default function AdminSettings() {
@@ -86,7 +86,7 @@ export default function AdminSettings() {
               <label className="text-xs font-bold text-slate-600">Full name<input className={`${input} mt-1`} value={form.full_name} onChange={(e) => setForm({ ...form, full_name: e.target.value })} placeholder="Optional" /></label>
               <label className="text-xs font-bold text-slate-600">Password for a new sign-in<input className={`${input} mt-1`} type="password" autoComplete="new-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} placeholder="10+ characters, letters and a number" /></label>
               <label className="text-xs font-bold text-slate-600">Role<select className={`${input} mt-1 capitalize`} value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}>
-                {Object.keys(data?.roles || { viewer: 1, moderator: 1, admin: 1 }).filter((r) => r !== 'superadmin' || me?.role === 'superadmin').map((r) => <option key={r} value={r}>{r}</option>)}</select></label>
+                {Object.keys(data?.roles || { viewer: 1, moderator: 1, admin: 1 }).map((r) => <option key={r} value={r}>{r}</option>)}</select></label>
               {formErr && <p className="text-sm font-semibold text-red-600 sm:col-span-2" role="alert">{formErr}</p>}
               <div className="sm:col-span-2"><button disabled={busy === 'add'} className="brand-grad h-11 rounded-xl px-5 text-sm font-bold text-white shadow-lg shadow-blue-600/25 disabled:opacity-50">{busy === 'add' ? 'Adding…' : 'Add administrator'}</button></div>
             </form>

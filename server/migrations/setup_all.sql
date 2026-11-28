@@ -358,6 +358,16 @@ alter table public.translations enable row level security;
 -- 6. Notification choices per incident type ----------------------------------
 alter table public.devices add column if not exists notify_categories text[];
 
+-- 7. Administrator phones that get an alert when a new report needs review ---
+create table if not exists public.admin_devices (
+  push_token text primary key,
+  admin_id   uuid not null references public.admins(user_id) on delete cascade,
+  platform   text check (platform in ('android', 'ios', 'web')),
+  updated_at timestamptz not null default now()
+);
+create index if not exists admin_devices_admin_idx on public.admin_devices (admin_id);
+alter table public.admin_devices enable row level security;
+
 commit;
 
 notify pgrst, 'reload schema';
@@ -369,6 +379,15 @@ from auth.users
 order by created_at desc
 limit 1
 on conflict (user_id) do update set role = 'admin';
+
+-- ===== Update 4 (see 004_citizen_and_admin_updates.sql) =====
+alter table public.report_feedback add column if not exists photo_path text;
+alter table public.devices
+  alter column approx_lat type numeric(6, 3),
+  alter column approx_lng type numeric(6, 3);
+update public.admins set role = 'admin' where role = 'superadmin';
+update public.admins set full_name = 'Aayush' where lower(email) = 'aayushseeboruth@gmail.com';
+notify pgrst, 'reload schema';
 
 -- Check: this must list your email, and the tables below must all exist.
 select user_id, email, role from public.admins;

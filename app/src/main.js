@@ -116,7 +116,7 @@ async function devKey() {
     return null;
   }
 }
-const saved = () => ({ p: S.user, pins: S.pins, seen: [...S.seen].slice(-300), asked: [...S.asked].slice(-300), auth: S.auth });
+const saved = () => ({ p: S.user, pins: S.pins, seen: [...S.seen].slice(-300), asked: [...S.asked].slice(-300), notified: [...S.notified].slice(-300), auth: S.auth });
 const persist = async () => {
   try {
     const k = await devKey();
@@ -136,6 +136,7 @@ async function loadSaved() {
     S.pins = d.pins || [];
     (d.seen || []).forEach((id) => S.seen.add(id));
     (d.asked || []).forEach((id) => S.asked.add(id));
+    (d.notified || []).forEach((id) => S.notified.add(id));
     if (d.auth && d.auth.token && (!d.auth.exp || d.auth.exp * 1000 > Date.now())) { S.auth = d.auth; api.setToken(d.auth.token); }
   } catch (e) {}
 }
@@ -146,9 +147,9 @@ const S = {
   tab: 'alerts', toast: '', cat: 'Fire', step: 1, sent: false, sentMerged: false, sending: false, sendPhase: '', sendPct: 0, drawer: false,
   closestId: null, sel: null, selPlace: null, selAsk: false, detail: null, camera: false, facing: 'environment', locating: false, alertNear: false,
   rerr: '', dup: null, geoHint: '', locState: 'idle', loading: true, again: false, loadErr: '', lastSync: 0, skew: 0, clientRef: null,
-  mine: null, mineErr: '', deviceSync: '', pushToken: null,
+  mine: null, mineErr: '', deviceSync: '', pushToken: null, pushServer: false, route: null, fbPhoto: null,
   auth: null, authView: null, authErr: '', authBusy: '', showPw: false,
-  prox: null, asked: new Set(), showOrig: new Set(),
+  prox: null, asked: new Set(), notified: new Set(), showOrig: new Set(),
   user: {
     welcomed: false,
     pref: {
@@ -200,9 +201,9 @@ async function revgeo(lat, lng) {
 }
 
 /* ============================================================ 6. INCIDENT RULES
-   The server only sends approved reports published in the last 20 hours. Ages use the server's
+   The server only sends approved reports published in the last 48 hours. Ages use the server's
    clock (S.skew), not the phone's, so a wrong phone clock cannot hide or revive alerts. */
-const HOUR = 3600000, CURRENT_FOR = 20 * HOUR, DIM_AFTER = 12 * HOUR, NEAR_KM = 10, PROX_KM = 0.25;
+const HOUR = 3600000, CURRENT_FOR = 48 * HOUR, DIM_AFTER = 24 * HOUR, NEAR_KM = 1, PROX_KM = 0.1;
 const serverNow = () => Date.now() + S.skew;
 const reportAge = (r) => Math.max(0, serverNow() - r.publishedAt);
 const currentReports = () => S.reports.filter((r) => reportAge(r) < CURRENT_FOR);
@@ -307,29 +308,38 @@ ${desc ? `<p class="desc">${esc(desc)}</p>` : ''}${r.translated ? `<p class="fin
 }
 
 /* ============================================================ 7c. SCREEN: MAP (full screen) */
-const LAYERS = [['inc', 'lyIncidents'], ['police', 'lyPolice'], ['hospital', 'lyHospital'], ['clinic', 'lyClinic'], ['fire', 'lyFire']];
+const LAYERS = [['inc', 'sdInc'], ['police', 'sdPolice'], ['hospital', 'sdHospital'], ['clinic', 'sdClinic'], ['fire', 'sdFire']];
 function MapS() {
   const ly = S.user.pref.layers, n = mapIncidents().length;
-  const chips = LAYERS.map(([k, key]) => `<button class="chip${ly[k] ? ' on' : ''}" data-layer="${k}" aria-pressed="${!!ly[k]}">${k === 'inc' ? ico('alert', 14, 2.4) : placeBadge(k)} ${t(key)}${k === 'inc' ? ' · ' + n : ''}</button>`).join('');
+  const side = LAYERS.map(([k, key]) => `<button class="side-i${ly[k] ? ' on' : ''}" data-layer="${k}" aria-pressed="${!!ly[k]}"><span class="side-ic">${k === 'inc' ? ico('alert', 12, 2.6) : placeBadge(k)}</span>${t(key)}${k === 'inc' ? ` <em>${n}</em>` : ''}</button>`).join('');
   return `<div class="mapwrap"><div id="map" role="application" aria-label="${esc(t('mapLabel'))}"></div>
 <div class="map-top"><div class="search">${ico('search', 18, 2.4)}<input type="search" id="msearch" placeholder="${esc(t('searchPh'))}" value="${esc(S.f.msearch || '')}" autocomplete="off"><button class="iconbtn sm" data-a="filters2" aria-label="${esc(t('filters'))}">${ico('filter', 16, 2.4)}</button></div>
-<div id="msug" class="sug"></div><div class="mchips">${chips}</div></div>
-<div class="map-fabs"><button class="fabsm" data-a="locate" aria-label="${esc(t('myLocation'))}">${ico('locate', 20)}</button><button class="fabsm" data-a="closest" aria-label="${esc(t('closest'))}">${ico('star', 20)}</button></div>
+<div id="msug" class="sug"></div>
+<div class="map-go"><button class="go" data-a="nearpolice">${placeBadge('police')} ${t('nearestPolice')}</button><button class="go" data-a="nearmedical">${placeBadge('hospital')} ${t('nearestMedical')}</button></div></div>
+<div class="map-side" role="group" aria-label="${esc(t('showOnMap'))}">${side}</div>
+<div class="map-fabs"><button class="fabsm" data-a="locate" aria-label="${esc(t('myLocation'))}">${ico('locate', 20)}</button><button class="fabsm lab" data-a="closest" aria-label="${esc(t('closest'))}">${ico('star', 15)}<span>${t('closestShort')}</span></button></div>
 ${S.loadErr ? `<div class="map-note err">${esc(S.loadErr)}</div>` : S.loading && !S.lastSync ? `<div class="map-note">${t('loadingInc')}</div>` : `<div class="map-note" id="zoomhint" hidden>${t('zoomForServices')}</div>`}
 <div id="msheet">${MapSheet()}</div></div>`;
 }
+const fmtKm = (km) => (km < 1 ? Math.round(km * 1000) + ' m' : km.toFixed(1) + ' km');
+// Optional photo, taken on the spot, that goes with an "is it still there?" answer.
+const FbPhoto = () => (S.fbPhoto
+  ? `<div class="fbph"><img src="${esc(S.fbPhoto.url)}" alt="${esc(t('photoPreview'))}"><span>${t('photoAdded')}</span><button class="link" data-a="fbphotoclear">${t('remove')}</button></div>`
+  : `<button class="btn ghost sm" data-a="fbphoto">${ico('camera', 16)} ${t('fbPhotoOpt')}</button>`);
 function MapSheet() {
   if (S.selPlace) {
-    const p = S.selPlace;
+    const p = S.selPlace, rt = S.route && S.route.to === p ? S.route : null;
+    const info = rt ? (rt.busy ? t('routing') : rt.straight ? t('routeStraight', { d: fmtKm(rt.km) }) : t('routeInfo', { d: fmtKm(rt.km), m: rt.min })) : '';
     return `<div class="msheet"><div class="grab"></div><div class="sheet-h">${placeTile(p.t, 44)}<div><h2>${esc(p.n)}</h2><div class="m">${t('pl_' + p.t)}${S.me ? ' · ' + t('kmAway', { d: dist(p) }) : ''}</div></div><button class="iconbtn" data-a="unsel" aria-label="${t('close')}">${ico('x', 18)}</button></div>
-${p.ph ? `<div class="row2"><a class="btn pri" href="tel:${esc(p.ph.replace(/[^\d+]/g, ''))}">${ico('phone', 17)} ${esc(t('call', { n: p.ph }))}</a></div>` : ''}</div>`;
+${info ? `<p class="route-line">${ico('arrow', 14, 2.6)} ${info}</p>` : ''}
+<div class="row2">${rt ? '' : `<button class="btn" data-a="routehere">${ico('map', 16)} ${t('directions')}</button>`}${p.ph ? `<a class="btn pri" href="tel:${esc(p.ph.replace(/[^\d+]/g, ''))}">${ico('phone', 17)} ${esc(t('call', { n: p.ph }))}</a>` : ''}</div></div>`;
   }
   const r = S.sel && S.reports.find((x) => x.id === S.sel);
   if (!r) return '';
-  const asked = S.asked.has(r.id) && !S.selAsk;
+  const asked = S.asked.has(r.id) && !S.selAsk, close = !!(S.me && distanceKm(S.me, r) <= PROX_KM);
   return `<div class="msheet"><div class="grab"></div><div class="sheet-h">${catTile(r.category, 46)}<div><h2>${esc(repName(r))}</h2><div class="m">${esc(r.area || r.town || '')}${S.me ? ' · ' + t('kmAway', { d: dist(r) }) : ''}${r.time ? ' · ' + t('seen', { t: esc(r.time) }) : ''}</div></div>${r.source === 'police' ? pill('p-pol', t('sPolice'), '🛡') : ''}<button class="iconbtn" data-a="unsel" aria-label="${t('close')}">${ico('x', 18)}</button></div>
-${S.selAsk ? `<p class="q">${t('nearQ')}</p><div class="row2"><button class="btn" data-a="mapno">${t('noGone')}</button><button class="btn pri" data-a="mapyes">${t('yesThere')}</button></div>`
-    : `<div class="row2">${asked ? '' : `<button class="btn" data-a="mapask">${t('nearQ')}</button>`}<button class="btn dark" data-a="detail" data-id="${esc(r.id)}">${t('viewDetails')}</button></div>`}</div>`;
+${S.selAsk ? `<p class="q">${t('nearQ')}</p>${FbPhoto()}<div class="row2"><button class="btn" data-a="mapno">${t('noGone')}</button><button class="btn pri" data-a="mapyes">${t('yesThere')}</button></div>`
+    : `<div class="row2">${asked || !close ? '' : `<button class="btn" data-a="mapask">${t('nearQ')}</button>`}<button class="btn dark" data-a="detail" data-id="${esc(r.id)}">${t('viewDetails')}</button></div>${!asked && !close ? `<p class="hint">${t('nearOnly')}</p>` : ''}`}</div>`;
 }
 function searchMatches(q) {
   q = norm(q.trim());
@@ -388,13 +398,57 @@ function drawMe() {
   if (ME_MARK) ME_MARK.setLatLng([S.me.lat, S.me.lng]);
   else ME_MARK = L.marker([S.me.lat, S.me.lng], { icon: L.divIcon({ className: 'me-wrap', html: '<div class="me-dot"></div>', iconSize: [20, 20], iconAnchor: [10, 10] }), zIndexOffset: 900, keyboard: false, interactive: false }).addTo(MAPI);
 }
+/* Route to a police station or a hospital/clinic. The road route comes from the public OSRM service; if it cannot be
+   reached the map shows a dotted straight line and the distance instead. */
+let ROUTE_LAYER = null, ROUTE_N = 0;
+// A pan or zoom still animating on a map that was just removed throws inside Leaflet, so animations are stopped first.
+const dropMap = (m) => { try { m.stop(); } catch (e) {} m.remove(); };
+function drawRoute() {
+  if (ROUTE_LAYER) { ROUTE_LAYER.remove(); ROUTE_LAYER = null; }
+  const r = S.route;
+  if (!MAPI || !r || !r.coords) return;
+  ROUTE_LAYER = L.layerGroup([
+    L.polyline(r.coords, { color: '#0b6e78', weight: 6, opacity: 0.9, lineCap: 'round', lineJoin: 'round', dashArray: r.straight ? '2 10' : null, interactive: false }),
+    L.marker([r.to.lat, r.to.lng], { icon: placeIcon(L, r.to.t), zIndexOffset: 800, interactive: false, keyboard: false }),
+  ]).addTo(MAPI);
+}
+async function fetchRoute(p, n) {
+  const from = S.me;
+  let found = null;
+  try {
+    const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), 9000);
+    const res = await fetch(`https://router.project-osrm.org/route/v1/driving/${from.lng},${from.lat};${p.lng},${p.lat}?overview=full&geometries=geojson`, { signal: ctl.signal });
+    clearTimeout(tm);
+    const j = await res.json(), rt = j && j.routes && j.routes[0];
+    if (rt) found = { coords: rt.geometry.coordinates.map(([lng, lat]) => [lat, lng]), km: rt.distance / 1000, min: Math.max(1, Math.round(rt.duration / 60)), straight: false, busy: false };
+  } catch (e) {}
+  if (n !== ROUTE_N || !S.route || S.route.to !== p) return; // another route was asked for, or this one was closed
+  S.route = found ? { to: p, ...found } : { to: p, coords: [[from.lat, from.lng], [p.lat, p.lng]], km: distanceKm(from, p), min: null, straight: true, busy: false };
+  const box = $('#msheet');
+  if (box) box.innerHTML = MapSheet();
+  drawRoute();
+  if (MAPI) MAPI.fitBounds(L.latLngBounds(S.route.coords), { paddingTopLeft: [60, 160], paddingBottomRight: [40, 250], maxZoom: 17, animate: false });
+}
+function routeTo(p) {
+  S.selPlace = p; S.sel = null; S.selAsk = false;
+  S.route = { to: p, coords: null, km: distanceKm(S.me, p), min: null, straight: false, busy: true };
+  S.mv = { c: [(S.me.lat + p.lat) / 2, (S.me.lng + p.lng) / 2], z: 14 };
+  draw();
+  fetchRoute(p, ++ROUTE_N);
+}
+const nearestPlace = (types) => PLACES.filter((p) => types.includes(p.t)).reduce((b, p) => (!b || distanceKm(S.me, p) < distanceKm(S.me, b) ? p : b), null);
+function goNearest(types) {
+  const run = () => { const p = nearestPlace(types); if (!p) return toast(t('noPlaceFound')); routeTo(p); };
+  if (S.me) return run();
+  locateMapPosition(run);
+}
 function selectOnMap(r) {
-  S.sel = r ? r.id : null; S.selPlace = null; S.selAsk = false;
+  S.sel = r ? r.id : null; S.selPlace = null; S.selAsk = false; S.route = null; drawRoute(); clearFbPhoto();
   const box = $('#msheet');
   if (box) box.innerHTML = MapSheet();
 }
 function initMap() {
-  if (MAPI) { MAPI.remove(); MAPI = null; }
+  if (MAPI) { dropMap(MAPI); MAPI = null; }
   ME_MARK = null;
   const el = document.getElementById('map');
   if (!el) return;
@@ -406,7 +460,7 @@ function initMap() {
   PLACES.forEach((p) => {
     if (!ly[p.t]) return;
     L.marker([p.lat, p.lng], { icon: placeIcon(L, p.t), title: p.n, keyboard: false, zIndexOffset: -500 })
-      .on('click', () => { S.selPlace = p; S.sel = null; const b = $('#msheet'); if (b) b.innerHTML = MapSheet(); }).addTo(poi);
+      .on('click', () => { if (S.route && S.route.to !== p) { S.route = null; drawRoute(); } S.selPlace = p; S.sel = null; const b = $('#msheet'); if (b) b.innerHTML = MapSheet(); }).addTo(poi);
   });
   const showPoi = () => {
     const on = m.getZoom() >= 12;
@@ -421,15 +475,16 @@ function initMap() {
     L.marker([i.lat, i.lng], { icon: incidentIcon(L, i.category, { old: isDim(i), closest, police: i.source === 'police', label: esc(repName(i)) }), title: repName(i), zIndexOffset: closest || i.id === S.sel ? 1000 : 0 })
       .on('click', () => selectOnMap(i)).addTo(m);
   });
-  m.on('click', () => { if (S.sel || S.selPlace) { S.sel = null; S.selPlace = null; const b = $('#msheet'); if (b) b.innerHTML = ''; } });
+  m.on('click', () => { if (S.sel || S.selPlace) { S.sel = null; S.selPlace = null; S.route = null; drawRoute(); clearFbPhoto(); const b = $('#msheet'); if (b) b.innerHTML = ''; } });
   m.on('moveend', () => { const c = m.getCenter(); S.mv = { c: [c.lat, c.lng], z: m.getZoom() }; });
   drawMe();
+  drawRoute();
   fitMapToBox(m, el);
   ensureMapLocation();
 }
 // Report map. The incident must be inside the dashed 500 m circle around the reporter.
 function initReportMap() {
-  if (REPORTMAP) { REPORTMAP.remove(); REPORTMAP = null; }
+  if (REPORTMAP) { dropMap(REPORTMAP); REPORTMAP = null; }
   const el = document.getElementById('report-map');
   if (!el) return;
   const p = S.repPos, hasPoint = p && inMauritius(p.lat, p.lng), me = S.me, bad = repCheck() === 'errRadius';
@@ -502,11 +557,11 @@ ${S.cat === OTHER ? `<div class="field"><label for="ro">${t('describeOther')}</l
 ${S.geoHint ? `<div class="notice err">${esc(S.geoHint)}</div>` : ''}${status}<div id="report-map" role="application" aria-label="${esc(t('locationMap'))}"></div>`;
     action = `<button class="btn pri" data-a="next" ${stepOk(1) ? '' : 'disabled'}>${t('continueBtn')} ${ico('arrow', 18, 2.6)}</button>`;
   } else if (st === 2) {
-    body = `<h3 class="lbl">${t('photo')}</h3>
+    body = `<h3 class="lbl">${t('photo')}</h3><p class="fine">${t('photoLive')}</p>
 <div class="photos">${S.photo ? (S.photo.previewable ? `<div class="ph has"><img src="${S.photo.url}" alt="${esc(t('photoPreview'))}"><span>${ico('check', 14, 3)} ${t('photoAdded')}</span></div>` : `<div class="ph has plain">${t('noPreview')}</div>`) +
       `<button class="ph add" data-a="cam">${ico('camera', 24)}<span>${t('retake')}</span></button>`
-      : `<button class="ph add big" data-a="cam">${ico('camera', 28)}<span>${t('take')}</span></button><button class="ph add big" data-a="gal">${ico('image', 28)}<span>${t('choose')}</span></button>`}</div>
-${S.photo ? `<div class="row-links"><button class="link" data-a="gal">${t('choose')}</button><button class="link" data-a="nophoto">${t('remove')}</button></div>` : ''}
+      : `<button class="ph add big" data-a="cam">${ico('camera', 28)}<span>${t('take')}</span></button>`}</div>
+${S.photo ? `<div class="row-links"><button class="link" data-a="nophoto">${t('remove')}</button></div>` : ''}
 <div class="field"><label for="rt">${t('observed')}</label><input type="time" id="rt" value="${esc(S.f.rt || (S.f.rt = now()))}"></div>
 <div class="field"><label for="rd">${t('description')}</label><textarea id="rd" rows="4" maxlength="500" placeholder="${esc(t('descPh'))}">${esc(S.f.rd || '')}</textarea></div>
 ${S.rerr ? `<div class="notice err" role="alert">${esc(S.rerr)}</div>` : ''}`;
@@ -535,7 +590,7 @@ ${S.sending && S.sendPhase === 'upload' ? `<div class="progress" aria-hidden="tr
    SAMU's emergency number is 114 (Ministry of Health / Mauritius Tourism). */
 const CONTACTS = [
   ['c_police', '999'], ['c_samu', '114'], ['c_fire', '115'], ['c_child', '113'], ['c_fpu_dv', '119'], ['c_crime', '148'], ['c_info', '2080034'],
-  ['c_complaints', '8002345'], ['c_fpu', '2102116'], ['c_minors', '2134093'], ['c_tourist', '2131640'], ['c_env', '2105151'], ['c_coast', '2122747'], ['c_weather', '171'],
+  ['c_complaints', '8002345'], ['c_fpu', '2102116'], ['c_minors', '2134093'], ['c_tourist', '2131640'], ['c_env', '2105151'], ['c_coast', '2122747'], ['c_weather', '171'], ['c_suicide', '2081818'],
 ];
 const Contacts = () => `<div class="phead"><div><h1>${t('contactsTitle')}</h1><small>${t('contactsHelp')}</small></div></div>
 <h3 class="lbl">${t('emergencyNumbers')}</h3><div class="big3">${[['c_police', '999', '#1d3a8a', 'shield'], ['c_samu', '114', '#d61f45', 'plus'], ['c_fire', '115', '#d9480f', 'alert']]
@@ -576,7 +631,7 @@ function ProxSheet() {
   const r = S.prox && S.reports.find((x) => x.id === S.prox);
   if (!r) return '';
   return `<div class="bsheet prox" role="dialog" aria-label="${esc(t('nearTitle'))}"><div class="grab"></div><div class="sheet-h">${catTile(r.category, 46)}<div><h2>${t('nearTitle')}</h2><div class="m">${esc(repName(r))} · ${esc(r.area || r.town || '')}</div></div></div>
-<p class="q">${t('nearQ')}</p><div class="row2"><button class="btn" data-a="fbno">${t('noGone')}</button><button class="btn pri" data-a="fbyes">${t('yesThere')}</button></div><button class="btn ghost" data-a="fbskip">${t('notSure')}</button></div>`;
+<p class="q">${t('nearQ')}</p>${FbPhoto()}<div class="row2"><button class="btn" data-a="fbno">${t('noGone')}</button><button class="btn pri" data-a="fbyes">${t('yesThere')}</button></div><button class="btn ghost" data-a="fbskip">${t('notSure')}</button></div>`;
 }
 function CameraView() {
   if (!S.camera) return '';
@@ -600,8 +655,8 @@ function draw() {
   const keep = document.activeElement && document.activeElement.id;
   const sel = keep && document.activeElement.selectionStart;
   const scr = $('.scr'), top = scr ? scr.scrollTop : 0, view = S.authView ? 'auth' : S.tab + (S.tab === 'report' ? S.step : ''), sameView = draw.lastView === view;
-  if (MAPI && view !== 'map') { MAPI.remove(); MAPI = null; }
-  if (REPORTMAP && view !== 'report1') { REPORTMAP.remove(); REPORTMAP = null; }
+  if (MAPI && view !== 'map') { dropMap(MAPI); MAPI = null; }
+  if (REPORTMAP && view !== 'report1') { dropMap(REPORTMAP); REPORTMAP = null; }
   $('#root').innerHTML = App();
   if (view === 'map') { initMap(); renderSug(); }
   else if (view === 'report1') initReportMap();
@@ -645,9 +700,9 @@ async function prepareImage(blob) {
   } catch (e) {}
   return { blob, previewable: /^image\/(jpeg|png|webp|gif)$/.test(blob.type) };
 }
-async function setPhoto(blob) {
+async function setPhoto(blob, ready) {
   if (!blob) return;
-  const prepared = await prepareImage(blob);
+  const prepared = ready ? { blob, previewable: true } : await prepareImage(blob);
   if (prepared.blob.size > MAX_PHOTO) { S.rerr = t('photoTooBig'); return draw(); }
   if (S.photo) URL.revokeObjectURL(S.photo.url);
   S.photo = { ...prepared, url: URL.createObjectURL(prepared.blob) };
@@ -666,13 +721,26 @@ function pick(cam) {
   i.onchange = () => i.files[0] && setPhoto(i.files[0]);
   i.click();
 }
-async function choosePhoto(fromCamera) {
+async function choosePhoto() { // photos can only be taken on the spot with the camera, never picked from the gallery
   if (native.isNative) {
-    try { await setPhoto(await native.nativePhoto(fromCamera)); }
-    catch (e) { S.rerr = fromCamera ? t('camErr') : t('galErr'); draw(); }
+    try { await setPhoto(await native.nativePhoto(), true); }
+    catch (e) { S.rerr = t('camErr'); draw(); }
     return;
   }
-  if (fromCamera) openDeviceCamera(); else pick(false);
+  openDeviceCamera();
+}
+function clearFbPhoto() { if (S.fbPhoto) URL.revokeObjectURL(S.fbPhoto.url); S.fbPhoto = null; }
+function refreshFb() { const box = $('#msheet'); if (box && S.tab === 'map' && S.selAsk && !S.prox) box.innerHTML = MapSheet(); else draw(); }
+async function captureFeedbackPhoto() {
+  try {
+    const raw = native.isNative ? await native.nativePhoto()
+      : await new Promise((res) => { const i = document.createElement('input'); i.type = 'file'; i.accept = 'image/*'; i.capture = 'environment'; i.onchange = () => res(i.files[0] || null); i.click(); });
+    if (!raw) return;
+    const blob = native.isNative ? raw : (await prepareImage(raw)).blob;
+    clearFbPhoto();
+    S.fbPhoto = { blob, url: URL.createObjectURL(blob) };
+    refreshFb();
+  } catch (e) { toast(t('camErr')); }
 }
 let CAMERA_STREAM = null;
 function stopCamera() {
@@ -776,28 +844,32 @@ function fillLocation(auto) {
     draw();
   }, () => { if (!stale()) fail(t('locFailCheck')); });
 }
-/* "Is it still there?": when the person passes within 250 m of a published incident they have not been
+/* "Is it still there?": when the person is within 100 m of a published incident they have not been
    asked about, a sheet asks them (and a notification, if the app is in the background). */
 function checkProximity() {
   if (!S.user.pref.prox || !S.me || S.prox || S.photoView || S.camera || S.authView || S.sending || S.detail) return;
   const r = currentReports().find((x) => !S.asked.has(x.id) && distanceKm(S.me, x) <= PROX_KM);
   if (!r) return;
   S.asked.add(r.id);
+  clearFbPhoto();
   S.prox = r.id;
   persist();
-  if (document.visibilityState !== 'visible') native.notify(t('nearNotifTitle', { cat: repName(r) }), t('nearNotifBody'));
+  if (document.visibilityState !== 'visible' && !S.notified.has(r.id)) { S.notified.add(r.id); native.notify(t('nearNotifTitle', { cat: repName(r) }), t('nearNotifBody')); }
   draw();
 }
 async function sendAnswer(id, still) {
+  const photo = S.fbPhoto && S.fbPhoto.blob, here = S.me;
+  clearFbPhoto();
   S.asked.add(id);
   persist();
-  try { await api.sendFeedback(id, still); toast(t('thanks')); } catch (e) { toast(errMsg(e)); }
+  if (!here) return toast(t('locFail'));
+  try { await api.sendFeedback(id, still, here, photo); toast(t('thanks')); } catch (e) { toast(errMsg(e)); }
 }
 async function answerProximity(still) {
   const id = S.prox;
   S.prox = null;
   draw();
-  if (still !== null) sendAnswer(id, still);
+  if (still !== null) sendAnswer(id, still); else clearFbPhoto();
 }
 async function startProximity() {
   const p = S.user.pref;
@@ -918,6 +990,17 @@ const toLocal = (x) => ({
   lat: Number(x.latitude), lng: Number(x.longitude), time: x.observed_time || '', desc: x.description || '', descOrig: x.description_original || '',
   translated: !!x.translated, photo: x.photo_url, publishedAt: Date.parse(x.published_at), updatedAt: x.updated_at,
 });
+const CACHE_KEY = 'morisafe_reports';
+// The last list is kept so the Alerts tab fills in at once while the fresh list is on its way.
+function hydrateCache() {
+  try {
+    const c = JSON.parse(localStorage.getItem(CACHE_KEY) || 'null');
+    if (!c || !Array.isArray(c.reports)) return;
+    S.skew = c.skew || 0;
+    S.reports = c.reports.map(toLocal);
+    S.lastSync = c.t || 0;
+  } catch (e) {}
+}
 let lastSig = '';
 async function loadReports() {
   if (S.loading && S.lastSync) { S.again = true; return; }
@@ -925,6 +1008,7 @@ async function loadReports() {
   try {
     const d = await api.listReports(langCode());
     S.skew = Date.parse(d.server_time) - Date.now();
+    try { localStorage.setItem(CACHE_KEY, JSON.stringify({ t: Date.now(), skew: S.skew, reports: d.reports })); } catch (e) {}
     const old = new Map(S.reports.map((r) => [r.id, r]));
     // keep a report's existing photo URL while it is unchanged, so images are not re-downloaded every minute
     S.reports = d.reports.map((x) => {
@@ -946,16 +1030,37 @@ async function loadReports() {
   checkProximity();
   if (S.again) { S.again = false; loadReports(); }
 }
+// With server push on, the server already sends exactly one notification per incident, so none are made here.
+const pushActive = () => !!(S.pushToken && S.pushServer);
 function announceNew() {
   const fresh = S.reports.filter((r) => !S.seen.has(r.id));
   fresh.forEach((r) => S.seen.add(r.id));
   if (!S.seenReady) { S.seenReady = true; persist(); return; } // first load: nothing is "new"
-  const wanted = fresh.filter(shouldNotify);
+  const wanted = pushActive() ? [] : fresh.filter((r) => shouldNotify(r) && !S.notified.has(r.id));
   if (wanted.length) {
-    const r = wanted[0], more = wanted.length > 1 ? ' ' + t('more', { n: wanted.length - 1 }) : '';
-    native.notify(t('newNotif', { cat: repName(r) }), `${r.area || r.town}${more}`);
+    wanted.forEach((r) => S.notified.add(r.id));
+    const here = S.user.pref.prox && S.me ? wanted.find((r) => distanceKm(S.me, r) <= PROX_KM) : null;
+    if (here) native.notify(t('nearNotifTitle', { cat: repName(here) }), t('nearNotifBody')); // within 100 m: this is the one notification
+    else {
+      const r = wanted[0], more = wanted.length > 1 ? ' ' + t('more', { n: wanted.length - 1 }) : '';
+      native.notify(t('newNotif', { cat: repName(r) }), `${r.area || r.town}${more}`);
+    }
   }
   if (fresh.length) persist();
+}
+// A push message arrived (app open) or was tapped. The system shows pushes itself while the app is closed or in the background.
+function onPushMessage(n, tapped) {
+  const d = (n && n.data) || {}, id = d.report_id;
+  if (id) S.seen.add(id);
+  loadReports();
+  if (tapped) { if (S.tab !== 'alerts') goTab('alerts'); persist(); return; } // the "is it still there?" prompt opens by itself within 100 m
+  if (id && !S.notified.has(id)) {
+    S.notified.add(id);
+    const close = S.user.pref.prox && S.me && Number.isFinite(+d.lat) && distanceKm(S.me, { lat: +d.lat, lng: +d.lng }) <= PROX_KM;
+    if (close) native.notify(t('nearNotifTitle', { cat: d.label || '' }), t('nearNotifBody'));
+    else native.notify((n && n.title) || 'MoriSafe', (n && n.body) || '');
+  }
+  persist();
 }
 let syncTimer = null;
 function syncDevice() {
@@ -967,6 +1072,7 @@ function syncDevice() {
         platform: native.platform, push_token: S.pushToken, categories: CATS.filter((c) => p.cats[c] !== false),
         only_nearby: p.n10, latitude: p.n10 && S.me ? S.me.lat : null, longitude: p.n10 && S.me ? S.me.lng : null, language: p.lang,
       });
+      S.pushServer = !!(r.push && r.push_server_configured);
       S.deviceSync = r.push ? t('syncPush') : t('syncOpen');
     } catch (e) {
       S.deviceSync = t('syncLater');
@@ -986,7 +1092,7 @@ const applyA11y = () => Object.entries(S.user.pref.a11y || {}).forEach(([k, v]) 
 /* ============================================================ 14. EVENTS */
 function goTab(tab) {
   if (tab !== 'report') stopCamera();
-  if (tab !== 'map') { S.sel = null; S.selPlace = null; }
+  if (tab !== 'map') { S.sel = null; S.selPlace = null; S.route = null; }
   S.tab = tab;
   S.drawer = false;
   S.detail = null;
@@ -1072,8 +1178,12 @@ document.addEventListener('click', (e) => {
       return;
     }
     case 'closephoto': S.photoView = null; return draw();
-    case 'cam': return choosePhoto(true);
-    case 'gal': return choosePhoto(false);
+    case 'cam': return choosePhoto();
+    case 'fbphoto': return captureFeedbackPhoto();
+    case 'fbphotoclear': clearFbPhoto(); return refreshFb();
+    case 'nearpolice': return goNearest(['police']);
+    case 'nearmedical': return goNearest(['hospital', 'clinic']);
+    case 'routehere': if (!S.selPlace) return; if (S.me) return routeTo(S.selPlace); { const p = S.selPlace; return locateMapPosition(() => routeTo(p)); }
     case 'takecapture': return captureCameraPhoto();
     case 'flipcam': S.facing = S.facing === 'environment' ? 'user' : 'environment'; return openDeviceCamera();
     case 'camapp': stopCamera(); draw(); return pick(true);
@@ -1136,7 +1246,7 @@ document.addEventListener('change', async (e) => {
 });
 function handleBack() {
   if (S.authView && S.user.welcomed) { S.authView = null; draw(); return true; }
-  if (S.prox) { S.prox = null; draw(); return true; }
+  if (S.prox) { S.prox = null; clearFbPhoto(); draw(); return true; }
   if (S.photoView) { S.photoView = null; draw(); return true; }
   if (S.camera) { stopCamera(); draw(); return true; }
   if (S.detail) { S.detail = null; draw(); return true; }
@@ -1147,6 +1257,8 @@ function handleBack() {
 }
 
 /* ============================================================ 15. START-UP */
+api.warm();
+hydrateCache();
 draw();
 loadSaved().finally(() => {
   applyA11y();
@@ -1163,6 +1275,7 @@ loadSaved().finally(() => {
   setInterval(loadReports, 60000);
   native.onResume(loadReports);
   native.onBackButton(handleBack);
-  native.setupPush((token) => { S.pushToken = token; syncDevice(); });
+  native.setupPush((token) => { S.pushToken = token; syncDevice(); }, onPushMessage);
+  setTimeout(native.preloadCamera, 2500);
   syncDevice();
 });

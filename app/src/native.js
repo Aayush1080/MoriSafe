@@ -5,15 +5,16 @@ import { Capacitor } from '@capacitor/core';
 export const isNative = Capacitor.isNativePlatform();
 export const platform = Capacitor.getPlatform(); // 'android' | 'ios' | 'web'
 
-/* Native camera or gallery. Returns a Blob, or null if the person cancelled. */
-export async function nativePhoto(fromCamera) {
+/* Native camera (never the gallery: photos must be taken on the spot). Returns a Blob, or null if the person cancelled.
+   Already resized by the camera plugin, so the app does not process it a second time. */
+export async function nativePhoto() {
   const { Camera, CameraResultType, CameraSource } = await import('@capacitor/camera');
   try {
     const p = await Camera.getPhoto({
-      source: fromCamera ? CameraSource.Camera : CameraSource.Photos,
+      source: CameraSource.Camera,
       resultType: CameraResultType.Uri,
-      quality: 85,
-      width: 1600,
+      quality: 80,
+      width: 1280,
       correctOrientation: true,
       saveToGallery: false,
     });
@@ -23,6 +24,8 @@ export async function nativePhoto(fromCamera) {
     throw e;
   }
 }
+/* Loads the camera code in the background so the first photo opens without waiting for it. */
+export function preloadCamera() { if (isNative) import('@capacitor/camera').catch(() => {}); }
 
 const toPos = (p) => ({ lat: p.coords.latitude, lng: p.coords.longitude, accuracy: p.coords.accuracy });
 
@@ -101,7 +104,7 @@ export async function notify(title, body) {
 
 /* Background push via Firebase. Only enabled when VITE_PUSH_ENABLED=true AND google-services.json is in
    the Android project: calling register() without Firebase configured crashes the app on Android. */
-export async function setupPush(onToken) {
+export async function setupPush(onToken, onMessage) {
   if (!isNative || import.meta.env.VITE_PUSH_ENABLED !== 'true') return false;
   try {
     const { PushNotifications } = await import('@capacitor/push-notifications');
@@ -112,6 +115,8 @@ export async function setupPush(onToken) {
     if (p.receive !== 'granted') return false;
     await PushNotifications.addListener('registration', (t) => onToken(t.value));
     await PushNotifications.addListener('registrationError', (e) => console.warn('push registration failed', e));
+    await PushNotifications.addListener('pushNotificationReceived', (n) => onMessage && onMessage(n, false));
+    await PushNotifications.addListener('pushNotificationActionPerformed', (a) => onMessage && onMessage(a.notification, true));
     await PushNotifications.register();
     return true;
   } catch (e) {

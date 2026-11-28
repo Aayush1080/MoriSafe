@@ -1,4 +1,5 @@
-import { api, session } from '../lib/api';
+import { api, session, isApp } from '../lib/api';
+import { stopPush } from '../lib/push';
 
 export const CATEGORIES = ['Falling debris', 'Accident', 'Fire', 'Flooding', 'Other'];
 export const TOWNS = ['Port Louis', 'Curepipe', 'Quatre Bornes', 'Vacoas-Phoenix', 'Rose Hill', 'Beau Bassin', 'Mahébourg', 'Flic en Flac',
@@ -17,11 +18,13 @@ export const CHECKLIST = [
 ];
 
 export async function login(email, password) {
-  const d = await api('/api/admin/login', { method: 'POST', body: { email, password }, auth: false });
+  // remember: the Android app asks for a long session so reviewers sign in only once; browsers keep the short one.
+  const d = await api('/api/admin/login', { method: 'POST', body: { email, password, remember: isApp }, auth: false });
   session.set(d);
   return d.admin;
 }
 export async function logout() {
+  await stopPush(); // while the session is still valid: stop alerts going to this phone
   try { await api('/api/admin/logout', { method: 'POST' }); } catch { /* the session is cleared either way */ }
   session.clear();
 }

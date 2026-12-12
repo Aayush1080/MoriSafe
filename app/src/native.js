@@ -94,7 +94,9 @@ export async function notify(title, body) {
       await ensureChannel();
       await LocalNotifications.schedule({ notifications: [{ id: nextId++, title, body, channelId: ALERT_CHANNEL }] });
     } else {
-      new Notification(title, { body });
+      const reg = 'serviceWorker' in navigator ? await navigator.serviceWorker.getRegistration() : null;
+      if (reg && reg.showNotification) await reg.showNotification(title, { body, icon: '/icon-192.png' }); // iPhone only allows this form
+      else new Notification(title, { body });
     }
     return true;
   } catch (e) {
@@ -105,7 +107,8 @@ export async function notify(title, body) {
 /* Background push via Firebase. Only enabled when VITE_PUSH_ENABLED=true AND google-services.json is in
    the Android project: calling register() without Firebase configured crashes the app on Android. */
 export async function setupPush(onToken, onMessage) {
-  if (!isNative || import.meta.env.VITE_PUSH_ENABLED !== 'true') return false;
+  if (!isNative) return setupWebPush(onToken, onMessage);
+  if (import.meta.env.VITE_PUSH_ENABLED !== 'true') return false;
   try {
     const { PushNotifications } = await import('@capacitor/push-notifications');
     await ensureChannel();
@@ -123,6 +126,48 @@ export async function setupPush(onToken, onMessage) {
     console.warn('push unavailable', e);
     return false;
   }
+}
+
+/* Web push (iPhone home-screen app and desktop browsers): the same Firebase project and the same server messages as the
+   Android app, so the server needs no changes. Everything here stays off until /push-config.js is filled in. */
+const webCfg = () => {
+  const c = typeof window !== 'undefined' && window.MORISAFE_PUSH;
+  return c && c.vapidKey && c.firebase && c.firebase.apiKey && c.firebase.messagingSenderId ? c : null;
+};
+const isIOS = typeof navigator !== 'undefined' && (/iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+const isStandalone = () => (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
+/* 'off' (not set up / the Android app) | 'install' (iPhone: add to Home Screen first) | 'unsupported' | 'ask' | 'denied' | 'on' */
+export function webPushState() {
+  if (isNative || !webCfg()) return 'off';
+  if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) return isIOS && !isStandalone() ? 'install' : 'unsupported';
+  if (Notification.permission === 'denied') return 'denied';
+  return Notification.permission === 'granted' ? 'on' : 'ask';
+}
+let webOnToken = null, webOnMsg = null, webStart = null;
+/* ask=true must run from a tap (iPhone only shows the permission question after a tap). Returns true once a push address exists. */
+export async function enableWebPush(ask) {
+  if (webPushState() === 'off') return false;
+  try {
+    if (ask && Notification.permission === 'default') await Notification.requestPermission();
+    if (Notification.permission !== 'granted') return false;
+    const url = '/webpush.js'; // a ready-made file next to the app (not part of this bundle), so the Android build is unaffected
+    webStart = webStart || import(/* @vite-ignore */ url).then((m) => m.start(webCfg(), (n) => webOnMsg && webOnMsg(n, false)));
+    const r = await webStart;
+    if (r && r.token && webOnToken) { webOnToken(r.token); return true; }
+  } catch (e) {
+    webStart = null;
+    console.warn('web push unavailable', e);
+  }
+  return false;
+}
+async function setupWebPush(onToken, onMessage) {
+  webOnToken = onToken; webOnMsg = onMessage;
+  if (webPushState() === 'off') return false;
+  // Tapping an alert while the app is closed or in the background: the service worker tells the page.
+  if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', (e) => {
+    if (e.data && e.data.type === 'morisafe-push-tap' && onMessage) onMessage({ data: e.data.data || {} }, true);
+  });
+  return webPushState() === 'on' ? enableWebPush(false) : false; // already allowed earlier: nothing to ask
 }
 
 /* Android back button: handler returns true if it handled the press; otherwise the app closes. */

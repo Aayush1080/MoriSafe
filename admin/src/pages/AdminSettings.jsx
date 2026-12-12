@@ -1,12 +1,63 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useOutletContext } from 'react-router-dom';
-import { ShieldCheck, UserPlus, Users, Trash2, KeyRound, ChevronRight, Info } from 'lucide-react';
-import { fetchAdmins, addAdmin, setAdminRole, removeAdmin, fetchUsers, timeAgo } from '../services/adminService';
+import { ShieldCheck, UserPlus, Users, Trash2, KeyRound, ChevronRight, Info, Lock } from 'lucide-react';
+import { fetchAdmins, addAdmin, setAdminRole, removeAdmin, fetchUsers, changePassword, timeAgo } from '../services/adminService';
 import { session } from '../lib/api';
 
 const card = 'rounded-2xl border border-slate-200/70 bg-white p-5 shadow-sm';
 const input = 'h-11 w-full rounded-xl border border-slate-200 px-3 text-sm outline-none focus:border-blue-500 focus:ring-4 focus:ring-blue-500/15';
 const ROLE_TONE = { admin: 'bg-blue-50 text-blue-700', moderator: 'bg-emerald-50 text-emerald-700', viewer: 'bg-slate-100 text-slate-600' };
+
+/* Any administrator can change their own dashboard password here (their other sessions keep working until they end). */
+function ChangePassword({ notify }) {
+  const empty = { current: '', next: '', again: '' };
+  const [f, setF] = useState(empty), [show, setShow] = useState(false), [busy, setBusy] = useState(false), [err, setErr] = useState('');
+  const set = (k) => (e) => { setF((x) => ({ ...x, [k]: e.target.value })); setErr(''); };
+  const problem = () => {
+    if (!f.current) return 'Enter your current password.';
+    if (f.next.length < 10) return 'Use at least 10 characters for the new password.';
+    if (!/[A-Za-z]/.test(f.next) || !/\d/.test(f.next)) return 'The new password needs at least one letter and one number.';
+    if (f.next === f.current) return 'Choose a password that is different from your current one.';
+    if (f.next !== f.again) return 'The new passwords do not match.';
+    return '';
+  };
+  async function submit(e) {
+    e.preventDefault();
+    const p = problem();
+    if (p) return setErr(p);
+    setBusy(true); setErr('');
+    try {
+      await changePassword(f.current, f.next);
+      setF(empty); setShow(false);
+      notify('ok', 'Your password was changed. Use the new one the next time you sign in.');
+    } catch (x) {
+      setErr(x.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  const type = show ? 'text' : 'password';
+  return (
+    <section className={card}>
+      <div className="mb-2 flex items-center gap-2"><Lock size={18} className="text-blue-600" /><h2 className="text-[15.5px] font-extrabold">Change password</h2></div>
+      <form onSubmit={submit} className="space-y-2.5" noValidate>
+        <label className="block text-[12.5px] font-bold">Current password
+          <input className={`${input} mt-1 font-normal`} type={type} autoComplete="current-password" value={f.current} onChange={set('current')} maxLength={200} />
+        </label>
+        <label className="block text-[12.5px] font-bold">New password
+          <input className={`${input} mt-1 font-normal`} type={type} autoComplete="new-password" value={f.next} onChange={set('next')} maxLength={128} />
+        </label>
+        <label className="block text-[12.5px] font-bold">Repeat the new password
+          <input className={`${input} mt-1 font-normal`} type={type} autoComplete="new-password" value={f.again} onChange={set('again')} maxLength={128} />
+        </label>
+        <p className="text-[12px] text-slate-500">At least 10 characters, with a letter and a number.</p>
+        <label className="flex items-center gap-2 text-[12.5px]"><input type="checkbox" checked={show} onChange={(e) => setShow(e.target.checked)} />Show passwords</label>
+        {err && <p role="alert" className="rounded-xl bg-red-50 px-3 py-2 text-[12.5px] font-semibold text-red-700">{err}</p>}
+        <button type="submit" disabled={busy} className="h-11 w-full rounded-xl bg-blue-600 text-sm font-bold text-white disabled:opacity-60">{busy ? 'Saving…' : 'Change password'}</button>
+      </form>
+    </section>
+  );
+}
 
 /* Settings: who can use this dashboard (administrators) and a way into the citizen accounts. */
 export default function AdminSettings() {
@@ -111,6 +162,7 @@ export default function AdminSettings() {
           <p className="mt-1"><span className={`rounded-full px-2.5 py-1 text-[11.5px] font-bold capitalize ${ROLE_TONE[me?.role] || ROLE_TONE.viewer}`}>{me?.role}</span></p>
           <p className="mt-3 text-[12px] text-slate-500">Can: {(me?.permissions || []).join(', ')}.</p>
         </section>
+        <ChangePassword notify={notify} />
         <section className={card}>
           <div className="mb-2 flex items-center gap-2"><Info size={18} className="text-blue-600" /><h2 className="text-[15.5px] font-extrabold">Roles</h2></div>
           <ul className="space-y-2 text-[12.5px]">

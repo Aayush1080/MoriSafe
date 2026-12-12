@@ -7,37 +7,68 @@ report; approved reports appear in the public Alerts list and Map for 48 hours.
 MoriSafe is not an emergency dispatch service. In immediate danger, call 999 (Police), 114 (SAMU) or 115 (Fire).
 
 ```
- Android / web app (app/)          Admin dashboard (admin/)
- Vite + Leaflet + Capacitor        React + Vite + Tailwind
+ Citizen app (app/)               Admin dashboard (admin/)
+ web page or Android app          web page or Android app
             │  HTTPS                         │  HTTPS, admin session token
             └───────────────┬────────────────┘
                             ▼
-               MoriSafe API (server/)  FastAPI
-     validation · photo checks · sessions · roles · audit · rate limits
+        Cloudflare Worker  (edge/)  the one permanent address
+                            │  forwards to the tablet's current tunnel address
+                            ▼
+        Cloudflare tunnel  (cloudflared, started from tablet/)
+                            │
+                            ▼
+    MoriSafe API (server/)  FastAPI on an Android tablet, port 8000, this tablet only
+    validation · photo checks · sessions · roles · audit · rate limits · proof-of-work
                             │  service-role key (server only)
                             ▼
                      Supabase project
    Postgres (reports, photos, audit, accounts) · Auth (admins) · private Storage bucket (photos)
+
+   The server also calls: Gmail or any SMTP service (password-reset codes), Firebase Cloud Messaging (push alerts),
+   and MyMemory or Google Translate (translation of report text).
 ```
+
+## Where it runs now
+
+| Part | Where | Details |
+|---|---|---|
+| API server | An Android tablet, in Termux (a Debian container) | `tablet/README.md`. A watcher restarts the server and tunnel by itself |
+| Permanent address | A free Cloudflare Worker | `edge/`. Phones and browsers only ever use this address |
+| Link to the tablet | A Cloudflare quick tunnel | Its address changes when it restarts; the Worker is told the new one automatically |
+| Database, photos, admin sign-in | Supabase (free plan) | `server/migrations/` |
+| Android apps (APK) | Built on a Windows laptop | `laptop-build/build-both.bat`, see "Android apps" below |
+
+The Dockerfile and `render.yaml` are an alternative: one container on Render serving the app, dashboard and API. The
+free Render plan sleeps when idle and blocks outgoing mail ports, so password-reset emails do not work there.
 
 ## Project structure
 
-| Folder | What it is |
+| Folder or file | What it is |
 |---|---|
-| `app/` | Public app: web and Android (Capacitor). `src/main.js` is the whole UI |
-| `admin/` | Admin dashboard (React) |
+| `app/` | Citizen app: web and Android (Capacitor). `src/main.js` is the whole UI, `src/api.js` every call to the server, `src/pow.js` the human check. `public/` and `web-push/` hold browser push; `android/` is the generated Android project |
+| `admin/` | Admin dashboard (React, Tailwind): web, and an Android app (`android/`) that stays signed in and receives new-report alerts |
 | `server/` | API server (`server.py` → `app/`), database migrations, tests and a local test stack |
-| `Dockerfile`, `render.yaml` | One-service deployment: app at `/`, dashboard at `/admin`, API at `/api` |
-| `start-all.ps1` | Windows: runs API, dashboard and app locally in one go |
-| `start-phone.ps1` | Windows: runs everything behind a public HTTPS Cloudflare link for phones |
+| `tablet/` | Runs the server on an Android tablet: set-up, start and stop scripts, and the watcher |
+| `edge/` | The Cloudflare Worker that gives the tablet a permanent address |
+| `laptop-build/` | Windows scripts that build both Android apps from a build copy in `C:\mb` |
+| `build-apk.ps1`, `build-admin-apk.ps1` | Original per-app APK build scripts, run from this folder |
+| `Dockerfile`, `render.yaml` | Alternative hosting on Render (see above) |
+| `start-all.ps1` | Windows: runs API, dashboard and app on the laptop in one go |
+| `start-phone.ps1` | Windows: runs everything behind a temporary public HTTPS link for phones |
+| `e2e/` | Browser end-to-end test (see Testing) |
+| `legacy/` | The original HTML prototypes, kept for reference |
 
 ## Requirements
 
-- Python 3.12, Node.js 20 or newer, Git
+- Python 3.12 or newer, Node.js 20 or newer, Git
 - A free [Supabase](https://supabase.com) project (database, auth and photo storage)
-- For the Android app only: Android Studio, or Java 21 + the Android SDK
+- For the Android apps: Java 21 and the Android SDK (or Android Studio)
+- For the tablet: Termux from F-Droid. For the permanent address: a free Cloudflare account
+- Optional: an SMTP account (for example Gmail with an app password) so citizens can reset a forgotten password by
+  email, and a Firebase project for push notifications
 
-## Quick start (Windows)
+## Quick start on a laptop (Windows)
 
 1. Set up the database once (step 1 below).
 2. `copy server\.env.example server\.env` and fill in `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` and `APP_SECRET`.
@@ -46,23 +77,31 @@ MoriSafe is not an emergency dispatch service. In immediate danger, call 999 (Po
 It creates the Python environment and installs packages on first run, then opens:
 API http://localhost:8000/api/health · Dashboard http://localhost:5175/admin · App http://localhost:5174
 
-To open it on phones over HTTPS instead: `powershell -ExecutionPolicy Bypass -File start-phone.ps1`
-(prints a public `trycloudflare.com` link; it changes each run).
+To open it on phones over HTTPS from the laptop: `powershell -ExecutionPolicy Bypass -File start-phone.ps1`
+(prints a temporary `trycloudflare.com` link that changes each run). For something that stays up, use the tablet.
 
 ## Step by step
 
-### 1. Update the database (Supabase SQL editor)
+### 1. Set up the database (Supabase SQL editor)
 
-1. Back up first: Table Editor → `reports` → export to CSV.
-2. Open SQL Editor, paste `server/migrations/001_api_gateway.sql`, run it, then do the same with
-   `server/migrations/002_accounts_and_review.sql` (citizen accounts, police reports, duplicate merging,
-   "still there?" answers, translation cache). Both are safe to re-run and never delete reports.
-   (`000_existing_schema.sql` is your existing `supabase.sql`, already applied.)
-3. Create the first administrator: add a user in Supabase → Authentication → Users, then run
-   `server/migrations/first_admin.sql` (edit the email in it first). `select * from public.admins;` must list that user.
-   Roles: `admin` (everything, the default), `moderator` (approve, reject, edit, but not delete), `viewer` (read only).
+| File | What it does |
+|---|---|
+| `000_existing_schema.sql` | The starting schema (reports, admin list, access rules) |
+| `001_api_gateway.sql` | Moves everything behind the API: new report columns, `report_photos`, `report_audit`, `devices`; closes direct access with the anon key |
+| `002_accounts_and_review.sql` | Citizen accounts (`users`), police reports, duplicate merging, "still there?" answers (`report_feedback`), translation cache |
+| `003_admin_push.sql` | `admin_devices`: phones of administrators that receive new-report alerts |
+| `004_citizen_and_admin_updates.sql` | Optional photo on "still there?" answers; a phone's position stored to about 1 km for the "within 1 km" alerts |
+| `005_password_reset.sql` | Recovery email and reset-code columns on `users`; one account per email address |
+| `first_admin.sql` | Not a migration. Run by hand to make a Supabase Auth user the first administrator |
+| `setup_all.sql` | Everything above in one script, **for a brand-new empty project only**. It stops without changing anything if any table already holds rows |
 
-After this, the old HTML prototypes can no longer read or write reports, and old public photo links stop working.
+- **New project:** create it, run `setup_all.sql`, then add a user in Supabase → Authentication → Users and run
+  `first_admin.sql` (edit the email in it first). `select * from public.admins;` must list that user.
+- **Existing project:** back up first (Table Editor → `reports` → export to CSV), then run each numbered migration you
+  have not run yet, in order. They are safe to run again and never delete reports.
+- Roles: `admin` (everything, including accounts), `moderator` (review and edit, cannot delete), `viewer` (read only).
+
+After step 1 the old HTML prototypes can no longer read or write reports, and old public photo links stop working.
 That is intentional: anyone holding the anon key could previously read every photo, including pending ones.
 
 ### 2. Run the API server
@@ -75,16 +114,25 @@ cp .env.example .env                               # then fill in the three requ
 uvicorn server:app --reload --host 0.0.0.0 --port 8000
 ```
 
-`SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` are the values already in your old `SafetyServer/.env`.
-`APP_SECRET` is new: `python -c "import secrets; print(secrets.token_urlsafe(48))"`.
+`SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` are in Supabase → Project Settings → API.
+`APP_SECRET` is yours to make: `python -c "import secrets; print(secrets.token_urlsafe(48))"`.
 Open http://localhost:8000/api/health: it should say `{"status":"ok","database":"ok"}`. Interactive API docs: `/docs`.
+The server refuses to start if a required value is missing.
 
-**Deploy it** so phones can reach it over HTTPS (a phone cannot use `localhost` or your laptop's
-`192.168.56.1` address). One service serves everything from one address: the public app at `/`, the admin
-dashboard at `/admin` and the API at `/api` (built by the root `Dockerfile`). On Render: New → Blueprint →
-pick this repo (it reads the root `render.yaml`) → enter `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` →
-Apply. The first build takes about 5 minutes. The free tier sleeps after 15 minutes idle, so open
-`/api/health` a minute before you present.
+Settings (all in `server/.env`; `.env.example` explains each one):
+
+| Setting | Purpose |
+|---|---|
+| `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `APP_SECRET` | Required. The service-role key stays on the server. `APP_SECRET` signs sessions and hashes NIDs: keep it fixed |
+| `ALLOWED_ORIGINS` | Browser origins allowed to call the API (the Android apps are `https://localhost` and `capacitor://localhost`) |
+| `ADMIN_SESSION_HOURS`, `ADMIN_REMEMBER_DAYS` | Dashboard sign-in length (8 hours) and the Android admin app's (30 days) |
+| `AUTO_DELETE_HOURS` | Reviewed reports (approved or rejected) are deleted this long after the decision, with their photos. 48; 0 = never. Preview with `python -m app.cleanup --dry-run` |
+| `AUDIT_KEEP` | The admin audit log keeps the newest 100 entries |
+| `MAX_UPLOAD_MB`, `PHOTO_BUCKET` | Photo size limit (10) and the private bucket name |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM` | Email for password-reset codes. Leave empty to switch it off. Test with `python -m app.emailtest you@example.com` |
+| `FIREBASE_SERVICE_ACCOUNT` | Path to (or JSON of) a Firebase service-account key, for push notifications. Empty = push off |
+| `PROXY_KEY` | Shared with the Cloudflare Worker so the server can trust the visitor address it passes along. `tablet/edge-setup.sh` fills it in |
+| `GOOGLE_TRANSLATE_API_KEY` | Optional. Without it translation uses the free MyMemory service |
 
 **Windows, all three locally in one go:** `powershell -ExecutionPolicy Bypass -File start-all.ps1`
 (API :8000, app :5174, dashboard :5175/admin).
@@ -94,60 +142,80 @@ Apply. The first build takes about 5 minutes. The free tier sleeps after 15 minu
 ```bash
 cd admin
 npm install
-cp .env.example .env        # VITE_API_URL=http://localhost:8000, or your deployed API URL
+cp .env.example .env        # VITE_API_URL=http://localhost:8000, or your deployed API address
 npm run dev                 # http://localhost:5173/admin
 ```
 
-To host it: `npm run build` and publish `dist/` (Netlify, Vercel or a Render static site) with a rewrite of
-`/*` to `/index.html`. Add the site's address to the server's `ALLOWED_ORIGINS`.
+The dashboard has Overview (reports table, review checklist, history), Map, Users (citizen accounts), Analytics and
+Settings (change your own password; administrators manage dashboard accounts). The server can also serve the built
+dashboard at `/admin` and the built app at `/`, from `server/site/` (this is how the tablet and Docker image work).
 
-### 4. Run the public app
-
-In a browser (quickest way for judges to try it on their own phones):
+### 4. Run the citizen app
 
 ```bash
 cd app
 npm install
-cp .env.example .env        # VITE_API_URL = your deployed HTTPS API
+cp .env.example .env        # VITE_API_URL = your server's HTTPS address
 npm run dev                 # http://localhost:5174
 ```
 
-Publish `npm run build` → `dist/` the same way as the dashboard, and add its address to `ALLOWED_ORIGINS`.
+### 5. Android apps
 
-As an Android app (needs Android Studio):
+Both apps are Capacitor projects (`app/android`, `admin/android`; package names `mu.morisafe.app` and
+`mu.morisafe.admin`). The server address is written into an APK when it is built, so build against the **permanent
+address** (the Worker's `https://morisafe.<name>.workers.dev`) and the APK never needs rebuilding when the tunnel changes.
+Android blocks plain `http://`, so the address must be HTTPS.
 
-```bash
-cd app
-npm run android             # builds, copies into android/, opens Android Studio
+**With the laptop build copy (what is used now):** the apps are built in `C:\mb` (outside OneDrive, whose file locks break
+Gradle). Run `build-apk.ps1 -Link https://morisafe.<name>.workers.dev` and `build-admin-apk.ps1 -Link ...` from the project
+folder to refresh `C:\mb\app` and `C:\mb\admin` and build. When the app code has not changed, `laptop-build\build-both.bat`
+(copied into `C:\mb`) rebuilds both without copying anything, keeping the last address or taking a new one. The results are
+`C:\mb\MoriSafe-app.apk` and `C:\mb\MoriSafe-admin.apk`; `laptop-build\README.txt` has the details. The address and the push
+switch are kept in `.env.android` in each build copy:
+
+```
+VITE_API_URL=https://morisafe.<name>.workers.dev
+VITE_PUSH_ENABLED=true        # written automatically when android/app/google-services.json exists (see Notifications)
 ```
 
-Then Run ▶ on a phone or emulator, or Build → Build APK(s).
+**By hand:** put the address in `app/.env.android`, then in `app/`: `npx vite build --mode android && npx cap sync android`,
+and in `app/android/`: `gradlew.bat assembleRelease` (with `JAVA_HOME` set to Java 21). A release build is signed with
+the key named in `app/android/keystore.properties` (the key file and that file are both git-ignored). Keep that key:
+Android only accepts an update signed with the same key. Without it the scripts build a debug APK, which is fine for demos.
 
-**Without Android Studio (what was used for the demo APK):** Java 21 is in
-`%LOCALAPPDATA%\Programs\MicrosoftJDK`, the Android SDK in `%LOCALAPPDATA%\Android\Sdk`. Put the API address in
-`app/.env.android` (`VITE_API_URL=https://...`), then in `app/`: `npx vite build --mode android && npx cap sync android`,
-and in `app/android/`: `gradlew.bat assembleRelease` (with `JAVA_HOME` set). The APK is
-`app/android/app/build/outputs/apk/release/app-release.apk`, signed with `app/android/morisafe-release.jks`
-(passwords in `app/android/keystore.properties`; both are git-ignored). Keep that key: Android only accepts an
-update signed with the same key. The `android/` project is already generated with
-location and notification permissions. Rebuild (`npm run android`) whenever you change `VITE_API_URL`.
-The app must use an HTTPS API address: Android blocks plain `http://` from the app.
-iOS: `npx cap add ios` on a Mac, then open in Xcode; the code is platform-neutral.
+The citizen app is locked to portrait. iOS: `npx cap add ios` on a Mac, then open in Xcode; the code is platform-neutral.
+On an iPhone the web app can also be added to the Home Screen.
 
-## Demo script (about 3 minutes)
+### 6. Host it on a tablet (permanent address)
 
-1. Phone: first launch asks you to create an account (NID such as `A0101901234567`, name, password).
+Full instructions are in `tablet/README.md` (the server, tunnel and watcher) and `edge/README.txt` (the Worker). In short:
+
+1. On the laptop, `tablet\make-tablet-zip.ps1` packs the server and the built website; copy the zip to the tablet.
+2. In Termux, `bash ~/morisafe/tablet/setup-tablet.sh` once, then `bash ~/morisafe/tablet/start-tablet.sh` every time.
+3. Once, put the Worker on a free Cloudflare account (`edge/`), copy `morisafe-edge.txt` to the tablet, and run
+   `bash ~/morisafe/tablet/edge-setup.sh`. Delete `morisafe-edge.txt` afterwards: it holds the shared key.
+4. Build the apps once against the Worker's address.
+
+## Demo script (about 4 minutes)
+
+1. Phone: first launch asks you to create an account: full name, email (used to reset a forgotten password), NID
+   (such as `A0101901234567`), optional phone and a password with at least 8 characters, a letter and a number.
    Pick Français or Kreol on that screen: the whole app switches, including report descriptions.
-2. Report → Flooding → location fills from GPS → Take photo (full-screen camera) → Send for review.
-   It says "Report received", and Alerts does **not** show it yet.
+2. Report: step 1, choose the type and the place. The place must be within 500 m of where you are (the map shows the
+   circle). Step 2, take the photo and describe it. Step 3, review and send. It says "Report received", and Alerts does
+   **not** show it yet.
 3. Send the same incident again from another account: it is merged, not duplicated.
-4. Laptop: dashboard → sign in → one incident "+1 merged", with both photos. Approve opens the review
-   checklist; all six points must be ticked. The history shows who approved it and when.
-5. Phone: Alerts → the incident appears with its photo and type symbol; filter Citizens / Police;
-   Map shows type symbols plus police stations, hospitals and fire stations. Come within 100 m of it and
-   the app asks "Is it still there?" (an optional photo taken on the spot can be added); the dashboard shows the answers
-   and the photos, and reviewers get an alert once 10 people say it is gone.
-6. Dashboard → Mark resolved: the incident and its photos are deleted.
+4. Laptop: dashboard → sign in → one incident "+1 merged", with both photos. Approve opens the review checklist; all
+   six points must be ticked. The history shows who approved it and when.
+5. Phone: Alerts → the incident appears with its photo and type symbol; filter Citizens / Police; Map shows type symbols
+   plus police stations, hospitals and fire stations. Come within 100 m of it and the app asks "Is it still there?"
+   (an optional photo taken on the spot can be added); the dashboard shows the answers and the photos, and reviewers get
+   an alert once 10 people say it is gone.
+6. Dashboard → Mark resolved: the incident and its photos are deleted. (Approved and rejected reports are also deleted
+   automatically 48 hours after the decision.)
+7. Forgot password: sign-in screen → "Forgot password?" → email → 6-digit code → new password (needs the SMTP settings).
+8. Admin Android app: sign in once and it stays signed in for 30 days; a new report sends reviewers a push alert (needs
+   Firebase).
 
 ## API
 
@@ -156,127 +224,184 @@ All responses are JSON. Errors always look like `{"error": {"code": "...", "mess
 | Method & path | Who | What |
 |---|---|---|
 | `GET /api/health` | anyone | Server and database status |
-| `GET /api/reports` | anyone | Approved reports published in the last 48 h. Filters: `category`, `town`, `near_lat`+`near_lng`+`radius_km`. Includes `server_time`, `older` (over 24 h) and a signed `photo_url` (valid 1 h) |
+| `GET /api/reports` | anyone | Approved reports published in the last 48 h. Filters: `category`, `town`, `near_lat`+`near_lng`+`radius_km`, `lang=en\|fr\|mfe`. Includes `server_time`, `older` (over 24 h) and a signed `photo_url` (valid 1 h) |
 | `GET /api/reports/{id}` | anyone | One public report; 404 if pending, rejected, resolved, archived or expired |
-| `POST /api/reports` | signed-in citizen | Multipart: `category`, `custom_category` (Other), `location_name`, `latitude`, `longitude`, `observed_time` (HH:MM), `description`, `photo`, `client_ref`, `confirm_distinct`, `merge_into`. Needs `X-Human-Proof`. Saved as **pending**. Same type within 500 m: merged into a pending incident, or 409 `possible_duplicate` for a published one |
-| `POST /api/reports/{id}/feedback` | anyone | `{"still_there": true/false}` from someone passing near a published incident |
-| `GET /api/auth/challenge?purpose=` | anyone | Single-use proof-of-work challenge (`register`, `login`, `report`) |
-| `POST /api/auth/register` / `login` | anyone | NID + password (+ name, optional phone). Needs `X-Human-Proof`. Returns a 30-day token. 5 wrong passwords lock the account for 15 min |
-| `GET /api/auth/me` | signed-in citizen | The account |
-| `GET /api/reports/mine` | signed-in citizen | Status of the account's reports |
-| `PUT` / `DELETE /api/devices` | the phone | Save or forget notification choices and push token |
-| `POST /api/admin/login` | admins | Email + password checked by Supabase Auth, then `public.admins`. Returns an 8-hour session token |
+| `POST /api/reports` | signed-in citizen | Multipart: `category`, `custom_category` (Other), `location_name`, `latitude`, `longitude`, `my_latitude`, `my_longitude`, `observed_time` (HH:MM), `description`, `photo`, `client_ref`, `confirm_distinct`, `merge_into`. The incident must be within 500 m of `my_*`. Needs `X-Human-Proof`. Saved as **pending**. Same type within 500 m: merged into a pending incident, or 409 `possible_duplicate` for a published one |
+| `GET /api/reports/mine` | signed-in citizen, or the device | Status of the reports this account (or phone) sent in the last 30 days |
+| `POST /api/reports/{id}/feedback` | anyone | `still_there` true/false, with an optional photo, from someone passing near a published incident. One answer per person |
+| `GET /api/auth/challenge?purpose=` | anyone | Single-use proof-of-work challenge (`register`, `login`, `report`, `reset`) |
+| `POST /api/auth/register` | anyone | NID, name, email, password (+ optional phone). Needs `X-Human-Proof`. Returns a 30-day token |
+| `POST /api/auth/login` | anyone | NID + password. Needs `X-Human-Proof`. 5 wrong passwords lock the account for 15 minutes |
+| `GET /api/auth/me` | signed-in citizen | The account (the email is returned only as a hint such as `j***@gmail.com`) |
+| `PUT /api/auth/me/email` | signed-in citizen | Add or change the recovery email (needs the password). For accounts made before email was required |
+| `POST /api/auth/forgot` | anyone | Emails a 6-digit code, valid 15 minutes. The reply is the same whether or not the address has an account |
+| `POST /api/auth/reset` | anyone | Email + code + new password. 5 wrong codes discard the code |
+| `PUT` / `DELETE /api/devices` | the phone | Save or forget notification choices (`categories`, `only_nearby`, position rounded to about 1 km) and push token |
+| `POST /api/admin/login` | admins | Email + password checked by Supabase Auth, then `public.admins`. Returns an 8-hour session token (30 days for the Android admin app) |
 | `POST /api/admin/logout` | admins | Revokes the token |
 | `GET /api/admin/me` | admins | Current admin and permissions |
+| `POST /api/admin/password` | admins | Change your own dashboard password (needs the current one); audited |
+| `PUT` / `DELETE /api/admin/devices` | admins | Register or forget an admin phone for new-report alerts |
 | `GET /api/admin/reports` | read | One item per incident (merged duplicates nested in `duplicates`), signed photo URLs (15 min), "still there?" counts |
 | `GET /api/admin/reports/{id}` | read | One incident plus its audit history |
 | `PATCH /api/admin/reports/{id}` | edit | Change type, description, location, town, coordinates, time observed |
-| `PATCH /api/admin/reports/{id}/status` | review | `pending`, `approved` (all six `checklist` items must be true), `rejected` (reason required), `archived`, `resolved` (**deletes** the incident, its merged reports and photos) |
+| `PATCH /api/admin/reports/{id}/status` | review | `pending`, `approved` (all six `checklist` items must be true: photo, location, category, content, not_duplicate, current), `rejected` (reason required), `archived`, `resolved` (**deletes** the incident, its merged reports and photos) |
 | `POST /api/admin/reports/{id}/merge` / `unmerge` | edit | Merge a report into another incident, or split it back out |
 | `DELETE /api/admin/reports/{id}` | delete | Removes the photos from storage, then the incident and its merged reports. The audit entry stays |
-| `GET /api/admin/users`, `PATCH /api/admin/users/{id}` | read / admin | Citizen accounts; `PATCH` only sets `disabled` (the role cannot be changed from the dashboard) |
+| `GET /api/admin/audit` | read | The admin audit log (newest 100 entries) |
+| `GET /api/admin/admins`, `POST`, `PATCH /{user_id}`, `DELETE /{user_id}` | read / admin | List dashboard administrators; create, change the role of, or remove one |
+| `GET /api/admin/users`, `PATCH /api/admin/users/{id}` | read / admin | Citizen accounts; `PATCH` only sets `disabled` |
 
-Phones send `X-Device-Id`: a random UUID the app generates (only an HMAC of it is stored; used for rate
-limits and notification choices). Accounts: the NID is stored only as an HMAC (for sign-in) plus a masked
-copy (`A*********4567`); passwords as salted scrypt hashes. Changing `APP_SECRET` makes existing accounts
-unable to sign in, so keep it fixed once people have accounts.
+Phones send `X-Device-Id`: a random UUID the app generates (only an HMAC of it is stored; used for rate limits and
+notification choices). Behind the Worker, the server also reads `X-MoriSafe-Client-IP`, but only when
+`X-MoriSafe-Proxy-Key` matches `PROXY_KEY`.
 
-Spam protection: every sign-up, sign-in and report needs a single-use proof-of-work (`X-Human-Proof`), on top
-of per-IP and per-account rate limits and the account requirement. AWS WAF CAPTCHA was considered, but it only
-works when the server is hosted behind AWS (CloudFront, an ALB or API Gateway); add it there if you move to AWS.
+## Accounts and sign-in
+
+- **Citizens** sign up with NID, name, email and password. The NID is stored only as an HMAC (for sign-in) plus a masked
+  copy (`A*********4567`); passwords as salted scrypt hashes. Passwords need 8 to 128 characters with a letter and a
+  number, must not be on a list of common passwords, and must not contain the NID or birth date. Reporting needs an
+  account.
+- **Forgotten password:** the server emails a 6-digit code (valid 15 minutes, five tries) to the address on the account.
+  Accounts made before email was required add one in Profile (needs the password). Nobody can learn from the reply
+  whether an address has an account.
+- **Administrators** sign in with an email and password held in Supabase Auth, and must also be listed in
+  `public.admins`. They change their own password in Settings.
+- Changing `APP_SECRET` makes existing citizen accounts unable to sign in, so keep it fixed once people have accounts.
+
+Spam protection: every sign-up, sign-in, password reset and report needs a single-use proof-of-work (`X-Human-Proof`), on
+top of per-IP and per-account rate limits and the account requirement. AWS WAF CAPTCHA was considered, but it only works
+when the server is hosted behind AWS (CloudFront, an ALB or API Gateway); add it there if you move to AWS.
 
 Translation: `GET /api/reports?lang=en|fr|mfe` translates descriptions with Google Cloud Translation when
-`GOOGLE_TRANSLATE_API_KEY` is set, otherwise the free MyMemory service (Kreol falls back to French). Only
-published text is sent, and results are cached in `public.translations`.
+`GOOGLE_TRANSLATE_API_KEY` is set, otherwise the free MyMemory service (Kreol falls back to French). Only published text
+is sent, and results are cached in `public.translations`.
 
-## What the migration changes
+## What the migrations change
 
-`reports` gains `custom_category`, `severity` (urgent/warning/info, from the type; editable), `town`,
-`observed_at`, `reviewed_by`, `reviewed_at`, `updated_at`, `reporter_hash`, `client_ref`, and the statuses
-`resolved` and `archived`. New tables: `report_photos` (storage path, MIME type, size, dimensions, SHA-256),
-`report_audit` (who did what, old and new status, changed fields), `devices` (notification choices; location
-rounded to about 1 km, stored only if "notify me within 1 km" is on). Existing rows are backfilled: "Other"
-text moved into `custom_category`, photo URLs turned into storage paths, missing `approved_at` filled.
+`reports` gains `custom_category`, `town`, `observed_at`, `reviewed_by`, `reviewed_at`, `updated_at`, `reporter_hash`,
+`user_id`, `client_ref`, duplicate-merge links, and the statuses `resolved` and `archived`. New tables: `report_photos`
+(storage path, MIME type, size, dimensions, SHA-256), `report_audit` (who did what, old and new status, changed fields),
+`devices` (notification choices; location rounded to about 1 km, stored only if "notify me within 1 km" is on),
+`users`, `report_feedback`, `translations` and `admin_devices`. Existing rows are backfilled: "Other" text moved into
+`custom_category`, photo URLs turned into storage paths, missing `approved_at` filled.
 
 ## Security
 
 - The service-role key exists only in the server's environment. The app and dashboard contain no keys.
-- Admin access is enforced by the server on every request: the token is verified, and `public.admins` is
-  re-read each time, so removing someone takes effect immediately. The acting admin's identity always comes
-  from the token, never from the request.
-- Photos: the real file contents are decoded (the name and declared type are ignored). Only JPEG, PNG, WebP
-  and HEIC are accepted, 10 MB maximum, 50 megapixels maximum. Every photo is re-encoded as a new JPEG,
-  which removes GPS and other metadata and anything hidden in the file. Files get server-generated names in a
-  private bucket. Public phones only ever get short-lived links to photos of approved, current reports.
-- Validation on the server: Mauritius bounds, type, lengths, time format. Text is stored as plain text and
+- **Network path.** The tablet makes only outgoing connections, so no port is open on the router. The server listens on
+  `127.0.0.1` only, so the only program that can reach it is the tunnel on the same tablet. The Worker deletes any
+  `X-MoriSafe-*` headers a visitor sends, then adds the shared key and the visitor's real address; the server believes that
+  address only when the key matches (constant-time comparison). The Worker's own control address answers 404 without the
+  key, and accepts only `trycloudflare.com` addresses. Redirects are rewritten so the tunnel address is never shown.
+- Admin access is enforced by the server on every request: the token is verified, and `public.admins` is re-read each
+  time, so removing someone takes effect immediately. The acting admin's identity always comes from the token, never
+  from the request.
+- Photos: the real file contents are decoded (the name and declared type are ignored). Only JPEG, PNG, WebP and HEIC are
+  accepted, 10 MB maximum, 50 megapixels maximum. Every photo is re-encoded as a new JPEG, which removes GPS and other
+  metadata and anything hidden in the file. Files get server-generated names in a private bucket. Public phones only ever
+  get short-lived links to photos of approved, current reports.
+- Validation on the server: Mauritius bounds, the 500 m rule, type, lengths, time format. Text is stored as plain text and
   HTML-escaped wherever it is displayed. Database access is parameterised through PostgREST.
-- Rate limits: 6 reports per 10 minutes per phone and 30 per hour per IP address; 8 sign-in attempts per
-  15 minutes per email address.
-- CORS allows only the origins in `ALLOWED_ORIGINS`. Responses carry `nosniff`, `no-referrer`, `DENY` framing.
-- The prototype said reports were "encrypted (AES-256-GCM) before they are sent"; that encryption happened and
-  was undone inside the same page. The app now says what is true: reports travel over HTTPS. The profile is
-  still stored on the phone encrypted with AES-256-GCM, as before.
+- Request bodies are limited to 12 MB. CORS allows only the origins in `ALLOWED_ORIGINS`. Responses carry `nosniff`,
+  `no-referrer` and `DENY` framing headers.
+- Rate limits (held in memory):
+
+| Action | Limit |
+|---|---|
+| Send a report | 6 per 10 minutes and 30 per day per account; 30 per hour per IP address |
+| Create an account | 10 per hour per IP address |
+| Citizen sign-in | 30 per 15 minutes per IP address, 10 per 15 minutes per NID; 5 wrong passwords lock the account for 15 minutes |
+| Forgot password | 10 per hour per IP address, 3 per hour per email address; reset: 30 per hour per IP, 15 per hour per email |
+| Dashboard sign-in | 30 per 15 minutes per IP address, 8 per 15 minutes per email address |
+| Admin password change | 6 per 15 minutes per admin |
+| "Is it still there?" answers | 30 per hour per person, 120 per hour per IP address |
+
+- The prototype said reports were "encrypted (AES-256-GCM) before they are sent"; that encryption happened and was undone
+  inside the same page. The app now says what is true: reports travel over HTTPS. The profile is still stored on the
+  phone encrypted with AES-256-GCM, as before.
 
 ## Notifications
 
-- **In-app alerts work now.** The app checks for newly approved reports every minute and when reopened,
-  and shows a notification matching the Urgent / Warning / Information and "within 1 km" choices in Profile.
-  On a phone this only happens while the app is open or recently backgrounded.
-- **Background push needs Firebase** (cannot be configured without your account):
-  1. Firebase console → add an Android app with package `mu.morisafe.app` → download `google-services.json`
-     into `app/android/app/`.
-  2. Project settings → Service accounts → Generate new private key. Put the file's path (or its JSON) in the
-     server's `FIREBASE_SERVICE_ACCOUNT`.
-  3. Build the app with `VITE_PUSH_ENABLED=true`. (Leave it `false` until step 1 is done: registering for push
-     without `google-services.json` crashes the Android app on start.)
-  On each approval the server then sends push messages to phones whose choices match. This code path is written
-  but untested, because it needs a real Firebase project.
+- **In-app alerts** work without any setup. The app checks for newly approved reports every minute and when reopened,
+  and shows a notification matching the incident types and the "within 1 km" choice set in Profile. On a phone this only
+  happens while the app is open or recently backgrounded.
+- **Background push** needs a Firebase project (cannot be configured without your account):
+  1. Firebase console → add an Android app with package `mu.morisafe.app` (and `mu.morisafe.admin` for the admin app) →
+     download each `google-services.json` into `app/android/app/` and `admin/android/app/`. These files are git-ignored.
+  2. Project settings → Service accounts → Generate new private key. Put the file's path (or its JSON) in the server's
+     `FIREBASE_SERVICE_ACCOUNT`.
+  3. Rebuild the apps. `build-apk.ps1` and `build-admin-apk.ps1` write `VITE_PUSH_ENABLED=true` into `.env.android` by
+     themselves when `google-services.json` is present; by hand, set it yourself. (Leave it `false` until step 1 is done:
+     registering for push without `google-services.json` crashes the Android app on start.)
+  4. For iPhone and browsers, fill in `app/public/push-config.js` (blank means web push is off). `app/web-push/build.sh`
+     rebuilds the browser push files.
+  Citizens then get a push when a report of a type they follow is approved (optionally only within 1 km). Reviewers get a
+  push on their admin phone when a new report arrives, and when 10 people say an incident is gone. The push code has
+  automated tests with a stand-in for Firebase; delivery to a real phone depends on your Firebase project.
 
 ## Testing
 
-### Results (14 November 2026)
+### Results (12 December 2026): 66 of 66 automated tests pass
 
-**API: 16/16 tests pass** (`server/tests/test_api.py`), including the six required scenarios:
+| File | Tests | What it covers |
+|---|---|---|
+| `server/tests/test_api.py` | 16 | The six scenarios from the brief (below), plus the migrations, duplicates, retries, rules, rate limits and "Your reports" |
+| `server/tests/test_passwords.py` | 15 | Email at sign-up, "forgot password" by emailed code, recovery email for older accounts, an administrator changing their own password |
+| `server/tests/test_admin_push.py` | 32 | The Android admin app's long sign-in and new-report alerts, automatic deletion and audit trimming (in-memory stand-in, no database) |
+| `server/tests/test_proxy_ip.py` | 3 | The Worker's visitor address is believed only with the right shared key |
+
+The six scenarios in `test_api.py`:
 
 | Brief test | Result |
 |---|---|
-| 1 Submit a report | Saved as pending with photo metadata; stored photo is a re-encoded JPEG with orientation applied and no EXIF; not in the public list; public lookup returns 404 |
-| 2 Administrator review | Admin signs in, sees the report with coordinates and a working photo link; approval updates status, reviewer and time; audit entry written |
-| 3 Public visibility | Approved report appears with correct coordinates, severity and a working photo link |
+| 1 Submit a report | A signed-in citizen's report is saved as pending with photo metadata; the stored photo is a re-encoded JPEG with orientation applied and no EXIF; not in the public list; public lookup returns 404 |
+| 2 Administrator review | Admin signs in, sees the report with coordinates and a working photo link; approval needs all six checklist points, then updates status, reviewer and time; audit entry written |
+| 3 Public visibility | Approved report appears with correct coordinates, type and a working photo link |
 | 4 Rejection | Rejection needs a reason; rejected (and later resolved) reports never appear publicly |
 | 5 Persistence | A brand-new server process still returns the report and its photo |
 | 6 Security | Missing, invalid, forged and expired tokens refused; public cannot approve; non-admin Supabase account refused; viewer role cannot approve or delete; removing an admin revokes access at once; logout revokes; text, PHP and GIF files posing as photos refused; 11 MB photo refused; outside-Mauritius, NaN and malformed fields refused; SQL-like and HTML text stored literally |
 
-Also covered: the migration's backfills, idempotency (applied twice) and lock-down of direct anon-key access;
-duplicate within 500 m asks for confirmation instead of rejecting; retrying with the same `client_ref` never
-creates a second report; admin edits are validated and audited; deleting removes the photo file; HEIC and
-transparent PNG are converted; the 20-hour window and 12-hour "older" flag; rate limits; "Your reports";
-
-Browser end-to-end tests were also run during development (not included here).
+Also covered: the migrations' backfills and lock-down of direct anon-key access; a duplicate within 500 m asks for
+confirmation instead of rejecting; retrying with the same `client_ref` never creates a second report; admin edits are
+validated and audited; deleting removes the photo file; HEIC and transparent PNG are converted; the 48-hour public window
+and the 24-hour "older" flag; rate limits; each account sees only its own reports; push targeting by type and distance.
 
 ### How these were tested, and what was not
 
-The test environment could not reach your Supabase project, so tests ran against a local copy of it: real
-PostgreSQL 16 with your `supabase.sql` applied, real PostgREST 12.2 (the software behind Supabase's database
-API), and small stand-ins for Supabase Auth and Storage (`server/devstack/`). The server itself is unchanged
-between this and production. What still needs checking on the real project: the migration, sign-in through
-Supabase Auth, and photo upload and signed links in Supabase Storage. Run the demo script once after step 1.
-
-The Android project is generated but no APK was built here (Google's Android download servers were not
-reachable). Build it in Android Studio as above. Push notifications are untested (see above).
+The tests run against a local copy of Supabase: real PostgreSQL 16 with the migrations applied, real PostgREST 12.2.3
+(the software behind Supabase's database API), and small stand-ins for Supabase Auth and Storage (`server/devstack/`). The
+server code itself is unchanged between the tests and production. Not covered by automated tests: sign-in through the real
+Supabase Auth, photo storage in the real Supabase Storage, delivery of email through a real SMTP account, delivery of push
+notifications through a real Firebase project, and the Cloudflare Worker and tunnel (the Worker was checked with a local
+Wrangler and in real use). Run the demo script once after changing any of those.
 
 ### Running the tests yourself (Linux or WSL)
 
-Needs PostgreSQL 16, the `postgrest` binary and `pip install -r server/requirements-dev.txt`.
+Needs PostgreSQL 16 and the `postgrest` binary.
 
 ```bash
 cd server
-devstack/reset_db.sh            # fresh database: your schema + prototype-style rows + 001 applied twice
+python -m venv .venv && . .venv/bin/activate
+pip install -r requirements-dev.txt
+devstack/reset_db.sh            # fresh database: your schema + prototype-style rows + migrations 001 to 005, each applied twice
+devstack/serve.sh &             # PostgREST and the Auth/Storage stand-ins
+python -m pytest -q             # all four files; test_admin_push.py and test_proxy_ip.py also run on their own, without a database
 ```
 
+The browser test `e2e/e2e_test.py` drives the real screens with Playwright: a citizen signs up and sends a report in the
+three steps (live camera, 500 m rule), an administrator ticks all six checklist points and approves it, and the citizen's
+app then shows it in Alerts, on the map and under Your reports. It passed three runs in a row on 12 December 2026. The note
+at the top of the file lists what it needs (both sites built into `server/site`, the API running with `HUMAN_CHECK=off`).
 
 ## Limits worth knowing
 
+- The server is one tablet. If it is off, asleep or offline, phones see "MoriSafe is reconnecting" until it returns; it does
+  not start by itself after a reboot, so run `start-tablet.sh` again. Nothing is lost: reports live in Supabase.
+- Cloudflare quick tunnels are meant for testing: no uptime guarantee, 200 requests in progress at once, no Server-Sent
+  Events. The Worker hides the changing address but not that limit. A named tunnel (needs a domain) is the production
+  upgrade. The free Worker allows 100,000 requests a day; the watcher uses about 4,300 of them.
+- Supabase's free plan pauses a project after about a week without activity; restore it from the dashboard.
 - Rate limits and logout revocation are held in memory: fine for one server instance; they reset on restart.
 - Street names come from OpenStreetMap's free Nominatim service (about one lookup per second is allowed).
-- Translations are the prototype's demo strings; most secondary text is still English.
+- Password-reset emails need working SMTP settings; until they are set the app says the feature is not available yet.

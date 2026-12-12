@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">MoriSafe Admin</string>
+    <string name="title_activity_main">MoriSafe Admin</string>
+    <string name="package_name">mu.morisafe.admin</string>
+    <string name="custom_url_scheme">mu.morisafe.admin</string>
+</resources>

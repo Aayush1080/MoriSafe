@@ -31,3 +31,26 @@ server/firebase-key.json
 # Firebase app config for the admin app, and update zips made for the tablet
 admin/google-services.json
 /MoriSafe-update*.zip
+
+# Admin Android app: same rules as the citizen app
+admin/android/.gradle/
+admin/android/build/
+admin/android/app/build/
+admin/android/local.properties
+admin/android/app/google-services.json
+admin/android/keystore.properties
+admin/android/*.jks
+
+# Capacitor copies the built website into the Android projects (rebuilt by every build)
+app/android/app/src/main/assets/public/
+admin/android/app/src/main/assets/public/
+
+# Tablet and Cloudflare Worker: generated or secret
+tablet/link.txt
+tablet/logs/
+tablet/.edge-header
+edge/.wrangler/
+edge/node_modules/
+edge/morisafe-edge.txt
+MoriSafe-tablet.zip
+

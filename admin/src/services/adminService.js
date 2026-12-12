@@ -66,3 +66,4 @@ export const fetchAdmins = () => api('/api/admin/admins');
 export const addAdmin = (body) => api('/api/admin/admins', { method: 'POST', body });
 export const setAdminRole = (id, role) => api(`/api/admin/admins/${id}`, { method: 'PATCH', body: { role } });
 export const removeAdmin = (id) => api(`/api/admin/admins/${id}`, { method: 'DELETE' });
+export const changePassword = (current_password, new_password) => api('/api/admin/password', { method: 'POST', body: { current_password, new_password } });

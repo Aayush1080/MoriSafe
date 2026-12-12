@@ -1,7 +1,11 @@
 """End-to-end API tests against the local stack (PostgreSQL + PostgREST + auth/storage stand-ins).
 
 Run:  devstack/reset_db.sh  &&  (devstack/serve.sh &)  &&  python -m pytest -q
-Tests 1-6 from the brief are test_1_* ... test_6_*."""
+Tests 1-6 from the brief are test_1_* ... test_6_*.
+
+Reports can only be sent by a signed-in citizen who is within 500 m of the incident, so submit() signs in a fresh
+citizen for every call (unless one is passed in) and sends the reporter's position as the incident's position.
+The proof-of-work human check is switched off here; it is tested in test_passwords.py and test_proxy_ip.py."""
 import io
 import os
 import time
@@ -21,12 +25,14 @@ for _line in ENV.read_text().splitlines():
         os.environ[_k] = _v
 os.environ["FIREBASE_SERVICE_ACCOUNT"] = ""
 os.environ["AUTO_DELETE_HOURS"] = "0"  # the tests seed old reports on purpose; keep the automatic deletion off
+os.environ["HUMAN_CHECK"] = "off"      # no proof-of-work puzzle in these tests
 
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app import core  # noqa: E402
 from app.main import create_app  # noqa: E402
 from app.push import select_targets  # noqa: E402
+from app.routes import CHECKLIST  # noqa: E402
 
 DB = "postgresql://postgres@127.0.0.1:5432/morisafe"
 URL = os.environ["SUPABASE_URL"]
@@ -78,11 +84,21 @@ def jpeg(size=(800, 600), color=(30, 120, 200), exif=True) -> bytes:
     return out.getvalue()
 
 
-def submit(client, lat, lng, cat="Flooding", photo=None, device=None, name="p.jpg", ctype="image/jpeg", **extra):
+def citizen():
+    """A signed-in citizen: the account is created straight in the database and given a real sign-in token."""
+    tag = uuid.uuid4().hex
+    uid = sql("insert into users (nid_hash, nid_masked, full_name, password_hash, email) values (%s, 'T*********', 'Test Citizen', 'scrypt$test', %s) "
+              "returning id::text", tag, f"{tag[:12]}@example.com")[0][0]
+    row = {"id": uid, "full_name": "Test Citizen", "role": "citizen", "nid_masked": "T*********"}
+    return {"Authorization": "Bearer " + core.issue_user_token(core.user_from_row(row))["token"]}
+
+
+def submit(client, lat, lng, cat="Flooding", photo=None, device=None, name="p.jpg", ctype="image/jpeg", user=None, **extra):
+    """Sends a report as a citizen (a new one each time unless `user` is given), standing at the incident."""
     data = {"category": cat, "location_name": "Royal Road, Port Louis", "latitude": str(lat), "longitude": str(lng),
-            "observed_time": "08:30", **{k: str(v) for k, v in extra.items()}}
+            "observed_time": "08:30", "my_latitude": str(lat), "my_longitude": str(lng), **{k: str(v) for k, v in extra.items()}}
     files = {"photo": (name, jpeg() if photo is None else photo, ctype)}
-    return client.post("/api/reports", data=data, files=files, headers={"X-Device-Id": device or str(uuid.uuid4())})
+    return client.post("/api/reports", data=data, files=files, headers={"X-Device-Id": device or str(uuid.uuid4()), **(user or citizen())})
 
 
 def login(client, creds=ADMIN):
@@ -91,8 +107,12 @@ def login(client, creds=ADMIN):
     return {"Authorization": "Bearer " + r.json()["token"]}
 
 
-def set_status(client, auth, rid, status, reason=None):
-    return client.patch(f"/api/admin/reports/{rid}/status", json={"status": status, "reason": reason}, headers=auth)
+def set_status(client, auth, rid, status, reason=None, checklist=True):
+    """Approving needs every point of the review checklist ticked; pass checklist=None to send none."""
+    body = {"status": status, "reason": reason}
+    if status == "approved" and checklist:
+        body["checklist"] = {k: True for k in CHECKLIST}
+    return client.patch(f"/api/admin/reports/{rid}/status", json=body, headers=auth)
 
 
 def public(client):
@@ -139,8 +159,8 @@ def test_1_submitted_report_is_saved_pending_with_its_photo_and_not_public(clien
     assert r.status_code == 201, r.text
     rid = r.json()["report"]["id"]
     assert r.json()["report"]["status"] == "pending"
-    assert sql("select status, severity, observed_time, reporter_hash is not null from reports where id = %s", rid) == \
-        [("pending", "warning", "08:30", True)]
+    assert sql("select status, observed_time, reporter_hash is not null, user_id is not null from reports where id = %s", rid) == \
+        [("pending", "08:30", True, True)]
     path, mime, size, w, h = sql("select storage_path, mime_type, size_bytes, width, height from report_photos where report_id = %s", rid)[0]
     stored = Image.open(FILES / path)
     assert (mime, stored.format, (w, h), stored.size) == ("image/jpeg", "JPEG", (600, 800), (600, 800))  # EXIF rotation applied
@@ -159,6 +179,9 @@ def test_2_and_3_admin_reviews_photo_and_location_then_approval_publishes(client
     photo = httpx.get(item["image_url"])
     assert photo.status_code == 200 and photo.headers["content-type"] == "image/jpeg"
 
+    blocked = set_status(client, auth, rid, "approved", checklist=None)     # the six review points must all be ticked
+    assert (blocked.status_code, blocked.json()["error"]["code"]) == (422, "checklist_incomplete")
+    assert sql("select status from reports where id = %s", rid) == [("pending",)]
     r = set_status(client, auth, rid, "approved")
     assert r.status_code == 200, r.text
     assert sql("select status, reviewed_by::text, approved_at is not null from reports where id = %s", rid) == [("approved", ADMIN_ID, True)]
@@ -166,7 +189,7 @@ def test_2_and_3_admin_reviews_photo_and_location_then_approval_publishes(client
         [("status", "pending", "approved", "admin@morisafe.test")]
 
     pub = public(client)[rid]
-    assert (pub["latitude"], pub["longitude"], pub["severity"], pub["older"]) == (lat, lng, "urgent", False)
+    assert (pub["latitude"], pub["longitude"], pub["category"], pub["older"]) == (lat, lng, "Accident", False)
     assert httpx.get(pub["photo_url"]).status_code == 200
     assert client.get(f"/api/reports/{rid}").json()["report"]["id"] == rid
     assert "reporter_hash" not in pub and "reviewed_by" not in pub
@@ -248,8 +271,8 @@ def test_6_security_rejects_unauthorised_and_invalid_requests(client):
     assert submit(client, *spot(), cat="Other").status_code == 422          # needs a description of the incident
     assert submit(client, *spot(), cat="Volcano").status_code == 422
     assert submit(client, *spot(), observed_time="25:99").status_code == 422
-    r = client.post("/api/reports", data={"category": "Fire", "location_name": "x", "latitude": "-20.2",
-                                          "longitude": "57.5", "observed_time": "08:00"})
+    r = client.post("/api/reports", headers=citizen(), data={"category": "Fire", "location_name": "x", "latitude": "-20.2",
+                                                             "longitude": "57.5", "observed_time": "08:00", "my_latitude": "-20.2", "my_longitude": "57.5"})
     assert (r.status_code, r.json()["error"]["code"]) == (422, "validation_error")   # photo missing
     # hostile text is stored literally, never executed
     r = submit(client, *spot(), location_name="x'); drop table reports;--", description="<script>alert(1)</script>")
@@ -273,10 +296,10 @@ def test_duplicate_within_500_m_asks_for_confirmation_instead_of_rejecting(clien
 
 
 def test_retry_with_the_same_client_ref_does_not_create_a_second_report(client):
-    ref, device = str(uuid.uuid4()), str(uuid.uuid4())
+    ref, device, me = str(uuid.uuid4()), str(uuid.uuid4()), citizen()
     lat, lng = spot()
-    a = submit(client, lat, lng, device=device, client_ref=ref)
-    b = submit(client, lat, lng, device=device, client_ref=ref)
+    a = submit(client, lat, lng, device=device, user=me, client_ref=ref)
+    b = submit(client, lat, lng, device=device, user=me, client_ref=ref)
     assert (a.status_code, b.status_code) == (201, 200) and b.json()["already_received"] is True
     assert a.json()["report"]["id"] == b.json()["report"]["id"]
     assert sql("select count(*) from reports where client_ref = %s", ref) == [(1,)]
@@ -292,9 +315,9 @@ def test_admin_edit_validates_corrects_coordinates_and_is_audited(client):
     r = client.patch(f"/api/admin/reports/{rid}", headers=auth, json={"category": "Other", "custom_category": "Fallen power line",
                                                                        "latitude": lat, "longitude": lng, "location_name": "Curepipe market"})
     rep = r.json()["report"]
-    assert r.json()["changed"] and (rep["label"], rep["severity"], rep["town"], rep["latitude"]) == ("Fallen power line", "info", "Curepipe", lat)
+    assert r.json()["changed"] and (rep["label"], rep["town"], rep["latitude"]) == ("Fallen power line", "Curepipe", lat)
     changes = sql("select changes from report_audit where report_id = %s and action = 'edit'", rid)[0][0]
-    assert {"category", "custom_category", "latitude", "location_name", "town", "severity"} <= changes.keys()
+    assert {"category", "custom_category", "latitude", "location_name", "town"} <= changes.keys()
     assert "longitude" not in changes  # unchanged values are not logged
     assert client.patch(f"/api/admin/reports/{rid}", json={"latitude": lat}, headers=auth).json()["changed"] is False
 
@@ -338,37 +361,40 @@ def test_public_window_is_48_hours_and_older_than_24_hours_is_flagged(client):
 
 
 def test_rate_limits_submissions_and_logins(client):
-    device = str(uuid.uuid4())
-    codes = [submit(client, -20.0, 56.0, device=device).status_code for _ in range(7)]
-    assert codes[:6] == [422] * 6 and codes[6] == 429
-    r = submit(client, -20.0, 56.0, device=device)
+    me = citizen()
+    codes = [submit(client, -20.0, 56.0, user=me).status_code for _ in range(7)]
+    assert codes[:6] == [422] * 6 and codes[6] == 429       # 6 reports per 10 minutes per account
+    r = submit(client, -20.0, 56.0, user=me)
     assert int(r.headers["retry-after"]) > 0
     codes = [client.post("/api/admin/login", json={"email": "x@y.z", "password": "no"}).status_code for _ in range(9)]
     assert codes[-1] == 429
 
 
-def test_device_sees_its_own_report_statuses_only(client):
-    device = str(uuid.uuid4())
-    rid = submit(client, *spot(), device=device).json()["report"]["id"]
-    mine = client.get("/api/reports/mine", headers={"X-Device-Id": device}).json()["reports"]
+def test_citizen_sees_their_own_report_statuses_only(client):
+    me, other = citizen(), citizen()
+    rid = submit(client, *spot(), user=me).json()["report"]["id"]
+    mine = client.get("/api/reports/mine", headers=me).json()["reports"]
     assert [(m["id"], m["status"]) for m in mine] == [(rid, "pending")]
-    assert client.get("/api/reports/mine", headers={"X-Device-Id": str(uuid.uuid4())}).json()["reports"] == []
+    assert client.get("/api/reports/mine", headers=other).json()["reports"] == []
+    assert client.get("/api/reports/mine").json()["error"]["code"] == "device_id_required"   # neither signed in nor a device
 
 
 def test_device_registration_and_push_targeting(client):
     device = str(uuid.uuid4())
     r = client.put("/api/devices", headers={"X-Device-Id": device}, json={"push_token": "tok-1", "platform": "android",
-               "notify_info": True, "only_nearby": True, "latitude": -20.16234, "longitude": 57.50187})
+               "categories": ["Fire", "Flooding"], "only_nearby": True, "latitude": -20.16234, "longitude": 57.50187})
     assert r.status_code == 200 and r.json()["push_server_configured"] is False
-    assert sql("select approx_lat::float, approx_lng::float from devices where push_token = 'tok-1'") == [(-20.162, 57.502)]
+    assert sql("select approx_lat::float, approx_lng::float from devices where push_token = 'tok-1'") == [(-20.162, 57.502)]  # about 1 km
+    assert set(sql("select notify_categories from devices where push_token = 'tok-1'")[0][0]) == {"Fire", "Flooding"}
     devices = [
-        {"push_token": "a", "notify_urgent": True, "only_nearby": False},
-        {"push_token": "b", "notify_urgent": False, "only_nearby": False},
-        {"push_token": "c", "notify_urgent": True, "only_nearby": True, "approx_lat": -20.16, "approx_lng": 57.50},
-        {"push_token": "d", "notify_urgent": True, "only_nearby": True, "approx_lat": -20.50, "approx_lng": 57.50},
-        {"push_token": None, "notify_urgent": True, "only_nearby": False},
+        {"push_token": "a", "notify_categories": None, "only_nearby": False},                    # no choice saved = every type
+        {"push_token": "b", "notify_categories": ["Flooding"], "only_nearby": False},             # not interested in fires
+        {"push_token": "c", "notify_categories": ["Fire"], "only_nearby": True, "approx_lat": -20.168, "approx_lng": 57.505},   # about 0.7 km away
+        {"push_token": "d", "notify_categories": None, "only_nearby": True, "approx_lat": -20.50, "approx_lng": 57.50},   # too far
+        {"push_token": "f", "notify_categories": ["Fire"], "only_nearby": True},                  # wants nearby but no position saved
+        {"push_token": None, "notify_categories": None, "only_nearby": False},                    # no push token
     ]
-    targets = select_targets(devices, {"severity": "urgent", "latitude": -20.17, "longitude": 57.51})
+    targets = select_targets(devices, {"category": "Fire", "latitude": -20.17, "longitude": 57.51})
     assert [d["push_token"] for d in targets] == ["a", "c"]
     assert client.delete("/api/devices", headers={"X-Device-Id": device}).status_code == 204
 

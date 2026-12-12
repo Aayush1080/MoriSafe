@@ -37,9 +37,10 @@ const headers = (extra = {}) => ({ 'X-Device-Id': deviceId(), ...(TOKEN ? { Auth
 const OFFLINE = 'Cannot reach the MoriSafe server. Check your internet connection and try again.';
 
 async function request(path, { method = 'GET', json, form, timeout = 20000, extra } = {}) {
-  let res;
-  // A failed read is retried quietly (twice) before the app reports that the server cannot be reached: a connection that
-  // is just waking up usually answers the second time, and the person never sees an error.
+  let res, text = '';
+  // A failed read is retried quietly before the app reports that the server cannot be reached: a connection that
+  // is just waking up usually answers the second time, and the person never sees an error. The time limit covers the
+  // whole answer, not only its start: a connection that stalls halfway is cut and retried instead of hanging for ever.
   for (let attempt = 0; ; attempt++) {
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), timeout);
@@ -50,15 +51,17 @@ async function request(path, { method = 'GET', json, form, timeout = 20000, extr
         body: json !== undefined ? JSON.stringify(json) : form,
         signal: ctl.signal,
       });
+      text = res.status === 204 ? '' : await res.text();
       break;
     } catch (e) {
-      if (method !== 'GET' || attempt >= 2) throw new ApiError(0, 'network_error', OFFLINE);
+      if (method !== 'GET' || attempt >= (ctl.signal.aborted ? 1 : 2)) throw new ApiError(0, 'network_error', OFFLINE); // a timeout is retried once, a refused connection twice
       await new Promise((r) => setTimeout(r, 500 * (attempt + 1)));
     } finally {
       clearTimeout(timer);
     }
   }
-  const data = res.status === 204 ? null : await res.json().catch(() => null);
+  let data = null;
+  if (text) { try { data = JSON.parse(text); } catch (e) { data = null; } }
   if (!res.ok) {
     const e = (data && data.error) || {};
     throw new ApiError(res.status, e.code || 'http_' + res.status, e.message || `Server error (${res.status}). Try again.`, e.details);
@@ -93,6 +96,10 @@ export function sendFeedback(id, stillThere, here, photo) {
 export const register = (body, proof) => request('/api/auth/register', { method: 'POST', json: body, extra: { 'X-Human-Proof': proof } });
 export const login = (body, proof) => request('/api/auth/login', { method: 'POST', json: body, extra: { 'X-Human-Proof': proof } });
 export const me = () => request('/api/auth/me');
+/* Forgotten password: an emailed 6-digit code, then a new password. */
+export const forgot = (body, proof) => request('/api/auth/forgot', { method: 'POST', json: body, extra: { 'X-Human-Proof': proof } });
+export const resetPassword = (body) => request('/api/auth/reset', { method: 'POST', json: body });
+export const setEmail = (body) => request('/api/auth/me/email', { method: 'PUT', json: body });
 
 /* Multipart upload with progress. Resolves only once the server has saved the report and its photo. */
 export function submitReport(fields, photo, proof, onProgress) {

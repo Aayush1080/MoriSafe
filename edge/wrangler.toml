@@ -1,0 +1,9 @@
+name = "morisafe"
+main = "worker.js"
+compatibility_date = "2025-01-01"
+workers_dev = true
+
+# The deploy script fills in the KV namespace id the first time it runs.
+[[kv_namespaces]]
+binding = "LINK"
+id = "REPLACED-BY-DEPLOY-SCRIPT"

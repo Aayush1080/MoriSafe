@@ -63,6 +63,11 @@ echo "001 applied twice without error"
 $PSQL -d morisafe -f "$SERVER/migrations/002_accounts_and_review.sql" </dev/null
 $PSQL -d morisafe -f "$SERVER/migrations/002_accounts_and_review.sql" </dev/null
 echo "002 applied twice without error"
+for m in 003_admin_push 004_citizen_and_admin_updates 005_password_reset; do
+  $PSQL -d morisafe -f "$SERVER/migrations/$m.sql" </dev/null
+  $PSQL -d morisafe -f "$SERVER/migrations/$m.sql" </dev/null
+  echo "$m applied twice without error"
+done
 
 read -r SERVICE_KEY ANON_KEY < <(python3 - <<'PY'
 import jwt, os, time

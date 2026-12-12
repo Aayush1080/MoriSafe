@@ -1,3 +1,7 @@
+# NOTE (December 2026): MoriSafe is currently hosted on an Android tablet behind a Cloudflare Worker (see tablet/README.md and
+# edge/README.txt), not on Render. This file is kept as an alternative host. On Render's free plan the service sleeps when idle,
+# and outgoing mail ports are blocked, so password-reset emails (SMTP) do not work there; use a paid plan or an email API.
+# If you do use Render, also set the optional values from server/.env.example (SMTP_*, FIREBASE_SERVICE_ACCOUNT).
 # Render blueprint for the API (free tier works; it sleeps after ~15 min idle,
 # so open /api/health a minute before demoing). Set the secret values in the dashboard.
 services:

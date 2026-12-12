@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 for _k, _v in {"SUPABASE_URL": "https://x.supabase.co", "SUPABASE_SERVICE_ROLE_KEY": "k", "APP_SECRET": "s" * 40,
-               "AUTO_DELETE_HOURS": "0", "RATE_LIMITS": "off", "HUMAN_CHECK": "off", "FIREBASE_SERVICE_ACCOUNT": ""}.items():
+               "AUTO_DELETE_HOURS": "0", "HUMAN_CHECK": "off", "FIREBASE_SERVICE_ACCOUNT": ""}.items():
     os.environ.setdefault(_k, _v)
 
 import jwt  # noqa: E402
@@ -21,6 +21,13 @@ from PIL import Image  # noqa: E402
 from app import cleanup, core, push, routes, rules  # noqa: E402
 from app.core import Admin, User  # noqa: E402
 from app.main import create_app  # noqa: E402
+
+@pytest.fixture(autouse=True)
+def _rate_limits_off(monkeypatch):
+    """Only this file runs with the limits off, so the other test files still see them."""
+    monkeypatch.setenv("RATE_LIMITS", "off")
+    core.settings.cache_clear()
+
 
 NOW = datetime.now(timezone.utc)
 iso = lambda h: (NOW - timedelta(hours=h)).isoformat()  # noqa: E731

@@ -387,6 +387,12 @@ alter table public.devices
   alter column approx_lng type numeric(6, 3);
 update public.admins set role = 'admin' where role = 'superadmin';
 update public.admins set full_name = 'Aayush' where lower(email) = 'aayushseeboruth@gmail.com';
+-- ===== Update 5 (see 005_password_reset.sql) =====
+alter table public.users add column if not exists email text;
+alter table public.users add column if not exists reset_code_hash text;
+alter table public.users add column if not exists reset_expires_at timestamptz;
+alter table public.users add column if not exists reset_attempts integer not null default 0;
+create unique index if not exists users_email_unique on public.users (lower(email)) where email is not null;
 notify pgrst, 'reload schema';
 
 -- Check: this must list your email, and the tables below must all exist.

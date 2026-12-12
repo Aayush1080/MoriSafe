@@ -70,6 +70,7 @@ const I = {
   lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>',
   eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
   logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>',
+  mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/>',
 };
 const ico = (name, size = 22, sw = 2.2) =>
   `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${I[name]}</svg>`;
@@ -148,7 +149,7 @@ const S = {
   closestId: null, sel: null, selPlace: null, selAsk: false, detail: null, camera: false, facing: 'environment', locating: false, alertNear: false,
   rerr: '', dup: null, geoHint: '', locState: 'idle', loading: true, again: false, loadErr: '', lastSync: 0, skew: 0, clientRef: null,
   mine: null, mineErr: '', deviceSync: '', pushToken: null, pushServer: false, route: null, fbPhoto: null,
-  auth: null, authView: null, authErr: '', authBusy: '', showPw: false,
+  auth: null, authView: null, authErr: '', authInfo: '', authBusy: '', showPw: false, resetEmail: '', resetMin: 15, emailEdit: false, emailErr: '', emailBusy: false,
   prox: null, asked: new Set(), notified: new Set(), showOrig: new Set(),
   user: {
     welcomed: false,
@@ -234,6 +235,7 @@ const segSrc = () => `<div class="seg" role="group" aria-label="${esc(t('reporte
 
 /* ============================================================ 7a. SCREEN: SIGN IN / CREATE ACCOUNT */
 function AuthScreen() {
+  if (S.authView === 'forgot' || S.authView === 'reset') return ResetScreen();
   const reg = S.authView === 'register', f = S.f, busy = S.authBusy, v = (k) => esc(f[k] || '');
   return `<div class="phone"><main class="scr auth">
 <div class="auth-hero"><div class="logo xl">${ico('shield', 34, 2.2)}</div><h1>${t('welcome')}</h1><p>${t('welcomeBody')}</p></div>
@@ -241,10 +243,12 @@ function AuthScreen() {
 <div class="field"><label for="alang">${ico('globe', 16)} ${t('language')}</label><select id="alang" data-lang>${Object.keys(LANG).map((l) => `<option ${l === S.user.pref.lang ? 'selected' : ''}>${l}</option>`).join('')}</select></div>
 <div class="seg" role="group"><button type="button" data-a="authsignin" aria-pressed="${!reg}">${t('signIn')}</button><button type="button" data-a="authreg" aria-pressed="${reg}">${t('createAccount')}</button></div>
 <form id="authform" novalidate>
-${reg ? `<div class="field"><label for="afn">${t('fullName')}</label><input type="text" id="afn" autocomplete="name" maxlength="80" value="${v('afn')}"></div>` : ''}
+${S.authInfo && !reg ? `<div class="notice ok" role="status">${esc(S.authInfo)}</div>` : ''}
+${reg ? `<div class="field"><label for="afn">${t('fullName')}</label><input type="text" id="afn" autocomplete="name" maxlength="80" value="${v('afn')}"></div>
+<div class="field"><label for="aem">${t('email')}</label><input type="email" id="aem" autocomplete="email" inputmode="email" autocapitalize="off" spellcheck="false" maxlength="254" value="${v('aem')}"><small>${t('emailHelp')}</small></div>` : ''}
 <div class="field"><label for="anid">${t('nid')}</label><input type="text" id="anid" autocomplete="username" autocapitalize="characters" spellcheck="false" maxlength="20" placeholder="${t('nidPh')}" value="${v('anid')}"><small>${t('nidHelp')}</small></div>
 ${reg ? `<div class="field"><label for="aph">${t('phoneOpt')}</label><div class="phone-field"><span>+230</span><input type="tel" id="aph" inputmode="numeric" autocomplete="tel-national" maxlength="8" value="${v('aph')}" placeholder="5123 4567"></div></div>` : ''}
-<div class="field"><label for="apw">${t('password')}</label><div class="pw-field"><input type="${S.showPw ? 'text' : 'password'}" id="apw" autocomplete="${reg ? 'new-password' : 'current-password'}" maxlength="128" value="${v('apw')}"><button type="button" class="link" data-a="togglepw">${S.showPw ? t('hidePw') : t('showPw')}</button></div>${reg ? `<small>${t('pwHelp')}</small>` : ''}</div>
+<div class="field"><label for="apw">${t('password')}</label><div class="pw-field"><input type="${S.showPw ? 'text' : 'password'}" id="apw" autocomplete="${reg ? 'new-password' : 'current-password'}" maxlength="128" value="${v('apw')}"><button type="button" class="link" data-a="togglepw">${S.showPw ? t('hidePw') : t('showPw')}</button></div>${reg ? `<small>${t('pwHelp')}</small>` : `<small><button type="button" class="link" data-a="forgot">${t('forgotPw')}</button></small>`}</div>
 ${reg ? `<div class="field"><label for="apw2">${t('confirmPw')}</label><input type="${S.showPw ? 'text' : 'password'}" id="apw2" autocomplete="new-password" maxlength="128" value="${v('apw2')}"></div>
 <label class="chk"><input type="checkbox" id="acon" ${f.acon ? 'checked' : ''}><span>${t('consent')}</span></label>` : ''}
 ${S.authErr ? `<div class="notice err" role="alert">${esc(S.authErr)}</div>` : ''}
@@ -256,6 +260,29 @@ ${S.authErr ? `<div class="notice err" role="alert">${esc(S.authErr)}</div>` : '
 </main></div>`;
 }
 
+// Forgotten password: step 1 asks for the account's email, step 2 takes the 6-digit code and a new password.
+function ResetScreen() {
+  const second = S.authView === 'reset', f = S.f, busy = S.authBusy, v = (k) => esc(f[k] || ''), pwType = S.showPw ? 'text' : 'password';
+  const errBox = S.authErr ? `<div class="notice err" role="alert">${esc(S.authErr)}</div>` : '';
+  const body = second
+    ? `<div class="notice">${ico('mail', 16)} ${t('rsSent', { email: esc(S.resetEmail), n: S.resetMin })}</div>
+<form id="resetform" novalidate>
+<div class="field"><label for="rcode">${t('rsCode')}</label><input type="text" id="rcode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456" value="${v('rcode')}"></div>
+<div class="field"><label for="rpw">${t('rsNewPw')}</label><div class="pw-field"><input type="${pwType}" id="rpw" autocomplete="new-password" maxlength="128" value="${v('rpw')}"><button type="button" class="link" data-a="togglepw">${S.showPw ? t('hidePw') : t('showPw')}</button></div><small>${t('pwHelp')}</small></div>
+<div class="field"><label for="rpw2">${t('confirmPw')}</label><input type="${pwType}" id="rpw2" autocomplete="new-password" maxlength="128" value="${v('rpw2')}"></div>
+${errBox}<button class="btn pri" type="submit" ${busy ? 'disabled aria-busy="true"' : ''}>${busy ? esc(busy) : t('rsReset')}</button></form>
+<button class="btn ghost" type="button" data-a="resendcode">${t('rsResend')}</button>`
+    : `<p class="fine">${t('fpIntro')}</p>
+<form id="forgotform" novalidate>
+<div class="field"><label for="fem">${t('email')}</label><input type="email" id="fem" autocomplete="email" inputmode="email" autocapitalize="off" spellcheck="false" maxlength="254" value="${v('fem')}"></div>
+${errBox}<button class="btn pri" type="submit" ${busy ? 'disabled aria-busy="true"' : ''}>${busy ? esc(busy) : t('fpSend')}</button></form>`;
+  return `<div class="phone"><main class="scr auth">
+<div class="auth-hero"><div class="logo xl">${ico('lock', 34, 2.2)}</div><h1>${t('fpTitle')}</h1></div>
+<div class="auth-card">${body}</div>
+<button class="btn ghost" data-a="authsignin">${t('fpBack')}</button>
+</main></div>`;
+}
+
 /* ============================================================ 7b. SCREEN: ALERTS */
 function Header() {
   const u = S.auth && S.auth.user;
@@ -263,7 +290,7 @@ function Header() {
   const where = S.me ? t('nearYou') : 'Mauritius';
   const when = S.loading && !S.lastSync ? t('loadingAlerts') : S.lastSync ? t('updated', { t: hhmm(S.lastSync) }) : '';
   return `<header class="hdr"><div class="logo">${ico('shield', 21, 2.4)}</div><div class="hdr-t"><h1>MoriSafe</h1><small>${ico('pin', 13, 2.4)} ${esc(where)} · ${esc(when)}${S.loading && S.lastSync ? ' · ' + t('refreshing') : ''}</small></div>
-<button class="iconbtn" data-a="refresh" aria-label="${esc(t('refresh'))}">${ico('refresh', 19)}</button><button class="av" data-t="profile" aria-label="${esc(t('profile'))}">${ini ? esc(ini) : ico('user', 19)}</button></header>`;
+<button class="iconbtn${S.loading && S.lastSync ? ' spin' : ''}" data-a="refresh" aria-label="${esc(t('refresh'))}">${ico('refresh', 19)}</button><button class="av" data-t="profile" aria-label="${esc(t('profile'))}">${ini ? esc(ini) : ico('user', 19)}</button></header>`;
 }
 // The emergency notice always sits directly under the MoriSafe title.
 const Sos = () => `<section class="sos" aria-label="${esc(t('sosTitle'))}"><b>${ico('alert', 17, 2.4)} ${t('sosTitle')}</b><p>${t('sosBody')}</p>
@@ -606,6 +633,16 @@ function Mine() {
   return S.mine.map((m) => `<div class="row">${catTile(m.category || OTHER, 38)}<span class="row-t"><b>${esc(m.category === OTHER ? m.label : catName(m.category || m.label))}</b><small>${esc(m.location_name)} · ${t('sentOn', { d: new Date(m.created_at).toLocaleDateString() })}${m.merged ? ' · ' + t('mergedNote') : ''}</small></span>${pill(col[m.status] || 'p-old', t('st_' + m.status))}</div>`).join('');
 }
 const sw = (attr, on, label, extra = '') => `<label class="swrow">${extra}<span class="row-t">${label}</span><input type="checkbox" class="sw" ${attr} ${on ? 'checked' : ''}></label>`;
+/* iPhone / browser alerts when the app is closed (web push). Shown only when /push-config.js is filled in. */
+function WebPushBlock() {
+  const st = native.webPushState();
+  if (st === 'off' || st === 'unsupported') return '';
+  const body = st === 'install' ? `<p class="fine">${t('wpInstall')}</p>`
+    : st === 'denied' ? `<p class="fine">${t('wpDenied')}</p>`
+    : st === 'on' && S.pushToken ? `<p class="fine">${ico('check', 14, 2.6)} ${t('wpOk')}</p>`
+    : `<button class="btn pri" data-a="webpush"${S.wpBusy ? ' disabled' : ''}>${ico('bell', 18)} ${t(st === 'on' ? 'wpRetry' : 'wpAsk')}</button>`;
+  return `<h3 class="mt">${t('wpTitle')}</h3>${body}`;
+}
 function Profile() {
   const p = S.user.pref, u = S.auth && S.auth.user;
   const ini = u ? u.full_name.split(/\s+/).filter(Boolean).map((x) => x[0]).slice(0, 2).join('').toUpperCase() : '';
@@ -614,11 +651,20 @@ function Profile() {
 <div class="card"><div class="card-h"><h3>${t('yourReports')}</h3><button class="iconbtn sm" data-a="mine" aria-label="${esc(t('refreshStatus'))}">${ico('refresh', 16)}</button></div><div class="list flat">${Mine()}</div></div>`
     : `<div class="card center"><div class="avatar">${ico('user', 30)}</div><h2>${t('guest')}</h2><p class="fine">${t('guestBody')}</p><div class="row2"><button class="btn" data-a="authreg">${t('createAccount')}</button><button class="btn pri" data-a="authsignin">${t('signIn')}</button></div></div>`;
   const opt = (vals, cur) => vals.map(([v, k]) => `<option value="${esc(v)}" ${v === cur ? 'selected' : ''}>${esc(t(k))}</option>`).join('');
-  return `<div class="phead"><h1>${t('profile')}</h1></div>${account}
+  const emailCard = u ? `<div class="card"><h3>${ico('mail', 17)} ${t('reTitle')}</h3>
+${u.has_email ? `<p class="fine">${t('reOn', { email: esc(u.email || '') })}</p>` : `<div class="notice warn">${t('reOff')}</div>`}
+${S.emailEdit || !u.has_email ? `<form id="emailform" novalidate>
+<div class="field"><label for="pem">${t('email')}</label><input type="email" id="pem" autocomplete="email" inputmode="email" autocapitalize="off" spellcheck="false" maxlength="254" value="${esc(S.f.pem || '')}"></div>
+<div class="field"><label for="ppw">${t('reCurrentPw')}</label><input type="password" id="ppw" autocomplete="current-password" maxlength="128" value="${esc(S.f.ppw || '')}"></div>
+${S.emailErr ? `<div class="notice err" role="alert">${esc(S.emailErr)}</div>` : ''}
+<div class="row2">${u.has_email ? `<button class="btn" type="button" data-a="emailcancel">${t('cancel')}</button>` : ''}<button class="btn pri" type="submit" ${S.emailBusy ? 'disabled aria-busy="true"' : ''}>${S.emailBusy ? t('saving') : t('reSave')}</button></div></form>`
+      : `<button class="btn sm" data-a="emailedit">${t('reChange')}</button>`}</div>` : '';
+  return `<div class="phead"><h1>${t('profile')}</h1></div>${account}${emailCard}
 <div class="card"><h3>${ico('globe', 17)} ${t('language')}</h3><select id="plang" data-lang>${Object.keys(LANG).map((l) => `<option ${l === p.lang ? 'selected' : ''}>${l}</option>`).join('')}</select><p class="fine">${t('langNote')}</p></div>
 <div class="card"><h3>${ico('bell', 17)} ${t('notifyAbout')}</h3><div class="list flat">${CATS.map((c) => sw(`data-nc="${esc(c)}"`, p.cats[c] !== false, esc(catName(c)), catTile(c, 34))).join('')}</div>
 <h3 class="mt">${t('notifArea')}</h3><p class="fine">${t('notifAreaHelp', { km: NEAR_KM })}</p>${sw('data-n10', p.n10, t('onlyNear', { km: NEAR_KM }))}
 ${S.deviceSync ? `<p class="fine">${esc(S.deviceSync)}</p>` : ''}
+${WebPushBlock()}
 <h3 class="mt">${t('proximity')}</h3><p class="fine">${t('proxHelp')}</p>${sw('data-prox', p.prox, t('proxToggle'))}</div>
 <div class="card"><h3>${ico('lock', 17)} ${t('privacy')}</h3><div class="field"><label for="ploc">${t('locPrivacy')}</label><select id="ploc" data-loc>${opt([['Ask each time', 'locAsk'], ['Always allow', 'locAlways'], ['Never share location', 'locNever']], p.loc)}</select></div></div>
 <div class="card"><h3>${ico('eye', 17)} ${t('a11y')}</h3>${sw('data-d="lg"', p.a11y.lg, t('larger'))}${sw('data-d="hc"', p.a11y.hc, t('hc'))}</div>
@@ -879,6 +925,7 @@ async function startProximity() {
 
 /* ============================================================ 11. ACCOUNTS (NID sign-in) */
 const NID_RE = /^[A-Z]\d{6}[0-9A-Z]{7}$/;
+const emailOk = (e) => /^[^@\s]{1,64}@[^@\s]+\.[^@\s]{2,}$/.test(e) && !e.includes('..') && e.length <= 254;
 function nidDateOk(nid) {
   const dd = +nid.slice(1, 3), mm = +nid.slice(3, 5), yy = +nid.slice(5, 7);
   return [1900, 2000].some((c) => {
@@ -888,15 +935,16 @@ function nidDateOk(nid) {
 }
 function openAuth(view) {
   stopCamera();
-  Object.assign(S, { authView: view, authErr: '', authBusy: '', showPw: false });
+  Object.assign(S, { authView: view, authErr: '', authInfo: '', authBusy: '', showPw: false });
   draw();
 }
 async function doAuth() {
   if (S.authBusy) return;
   const reg = S.authView === 'register', f = S.f;
-  const nid = String(f.anid || '').replace(/[\s-]/g, '').toUpperCase(), pw = f.apw || '', name = String(f.afn || '').trim(), ph = String(f.aph || '').replace(/\D/g, '');
+  const nid = String(f.anid || '').replace(/[\s-]/g, '').toUpperCase(), pw = f.apw || '', name = String(f.afn || '').trim(), ph = String(f.aph || '').replace(/\D/g, ''), em = String(f.aem || '').trim();
   const err = (k) => { S.authErr = t(k); draw(); };
   if (reg && (name.length < 2 || !/\p{L}/u.test(name))) return err('errName');
+  if (reg && !emailOk(em)) return err('errEmail');
   if (!NID_RE.test(nid)) return err('errNid');
   if (!nidDateOk(nid)) return err('errNidDate');
   if (reg) {
@@ -912,10 +960,10 @@ async function doAuth() {
     const proof = await api.humanProof(reg ? 'register' : 'login');
     S.authBusy = reg ? t('creating') : t('signingIn');
     draw();
-    const d = reg ? await api.register({ nid, full_name: name, phone: ph || null, password: pw }, proof) : await api.login({ nid, password: pw }, proof);
+    const d = reg ? await api.register({ nid, full_name: name, email: em, phone: ph || null, password: pw }, proof) : await api.login({ nid, password: pw }, proof);
     S.auth = { token: d.token, user: d.user, exp: d.expires_at };
     api.setToken(d.token);
-    ['anid', 'apw', 'apw2', 'afn', 'aph', 'acon'].forEach((k) => delete S.f[k]);
+    ['anid', 'apw', 'apw2', 'afn', 'aph', 'acon', 'aem'].forEach((k) => delete S.f[k]);
     Object.assign(S, { authView: null, authBusy: '', showPw: false, mine: null });
     S.user.welcomed = true;
     persist();
@@ -926,6 +974,69 @@ async function doAuth() {
   } catch (e) {
     S.authBusy = '';
     S.authErr = errMsg(e);
+    draw();
+  }
+}
+// Forgotten password. The server answers the same whether or not the address has an account.
+async function doForgot() {
+  if (S.authBusy) return;
+  const em = String(S.f.fem || '').trim().toLowerCase();
+  if (!emailOk(em)) { S.authErr = t('errEmail'); return draw(); }
+  Object.assign(S, { authErr: '', authBusy: t('verifying') });
+  draw();
+  try {
+    const proof = await api.humanProof('reset');
+    S.authBusy = t('rsSending');
+    draw();
+    const d = await api.forgot({ email: em }, proof);
+    ['rcode', 'rpw', 'rpw2'].forEach((k) => delete S.f[k]);
+    Object.assign(S, { authView: 'reset', authBusy: '', authErr: '', resetEmail: em, resetMin: (d && d.minutes) || 15, showPw: false });
+  } catch (e) {
+    S.authBusy = '';
+    S.authErr = errMsg(e);
+  }
+  draw();
+}
+async function doReset() {
+  if (S.authBusy) return;
+  const f = S.f, code = String(f.rcode || '').replace(/\D/g, ''), pw = f.rpw || '';
+  const err = (k) => { S.authErr = t(k); draw(); };
+  if (code.length !== 6) return err('errCode');
+  if (pw.length < 8 || !/[A-Za-z]/.test(pw) || !/\d/.test(pw)) return err('errPw');
+  if (pw !== (f.rpw2 || '')) return err('errPwMatch');
+  Object.assign(S, { authErr: '', authBusy: t('rsSaving') });
+  draw();
+  try {
+    await api.resetPassword({ email: S.resetEmail, code, new_password: pw });
+    ['rcode', 'rpw', 'rpw2', 'fem', 'apw'].forEach((k) => delete S.f[k]);
+    Object.assign(S, { authView: 'signin', authBusy: '', authErr: '', authInfo: t('rsDone'), showPw: false });
+  } catch (e) {
+    S.authBusy = '';
+    S.authErr = errMsg(e);
+  }
+  draw();
+}
+// Profile: accounts made before email was required add theirs here (the password confirms it is them).
+async function doEmail() {
+  if (S.emailBusy) return;
+  const em = String(S.f.pem || '').trim(), pw = S.f.ppw || '';
+  const err = (k) => { S.emailErr = t(k); draw(); };
+  if (!emailOk(em)) return err('errEmail');
+  if (!pw) return err('errPwNeeded');
+  Object.assign(S, { emailErr: '', emailBusy: true });
+  draw();
+  try {
+    const d = await api.setEmail({ email: em, password: pw });
+    S.auth.user = d.user;
+    persist();
+    ['pem', 'ppw'].forEach((k) => delete S.f[k]);
+    Object.assign(S, { emailBusy: false, emailEdit: false, emailErr: '' });
+    draw();
+    toast(t('reSaved'));
+  } catch (e) {
+    S.emailBusy = false;
+    if (e.status === 401 && e.code !== 'invalid_credentials') { signOut(true); S.authView = 'signin'; S.authErr = t('sessionEnded'); return draw(); }
+    S.emailErr = e.code === 'invalid_credentials' ? t('errPwWrong') : errMsg(e);
     draw();
   }
 }
@@ -1001,12 +1112,25 @@ function hydrateCache() {
     S.lastSync = c.t || 0;
   } catch (e) {}
 }
-let lastSig = '';
-async function loadReports() {
-  if (S.loading && S.lastSync) { S.again = true; return; }
+let lastSig = '', loadSeq = 0, retryTimer = null;
+/* Fetches the published incidents. `manual` is true when the person pressed Refresh: the screen then shows that it is working
+   and says when it is done. A load that is still running after 30 s is treated as lost, so Refresh and the automatic update
+   can never stay blocked behind it. */
+async function loadReports(manual) {
+  manual = manual === true;
+  if (S.loading && S.lastSync && Date.now() - S.loadStart < 30000) {
+    S.again = true;
+    if (manual) { S.manual = true; draw(); }
+    return;
+  }
+  const mine = ++loadSeq;
+  S.loadStart = Date.now();
   S.loading = true;
+  if (manual) draw();
+  let failed = false;
   try {
     const d = await api.listReports(langCode());
+    if (mine !== loadSeq) return; // a newer load took over
     S.skew = Date.parse(d.server_time) - Date.now();
     try { localStorage.setItem(CACHE_KEY, JSON.stringify({ t: Date.now(), skew: S.skew, reports: d.reports })); } catch (e) {}
     const old = new Map(S.reports.map((r) => [r.id, r]));
@@ -1020,13 +1144,21 @@ async function loadReports() {
     S.lastSync = Date.now();
     announceNew();
   } catch (e) {
+    if (mine !== loadSeq) return;
     S.loadErr = errMsg(e);
+    failed = true;
   }
   S.loading = false;
+  const shown = manual || S.manual;
+  S.manual = false;
+  clearTimeout(retryTimer);
+  if (failed) retryTimer = setTimeout(() => loadReports(), 15000); // not reachable: try again soon, without waiting for the minute timer
   const sig = S.reports.map((r) => r.id + r.updatedAt + r.desc + r.cat).join() + S.loadErr + Math.floor(S.lastSync / 60000) + S.user.pref.lang;
-  if (S.tab === 'alerts' && sig !== lastSig && !S.camera && !S.authView && !S.detail && !S.drawer) draw();
-  else if (S.tab === 'map' && sig !== lastSig && !S.authView && !S.detail && !S.f.msearch) draw();
+  const changed = shown || sig !== lastSig;
+  if (S.tab === 'alerts' && changed && !S.camera && !S.authView && !S.detail && !S.drawer) draw();
+  else if (S.tab === 'map' && changed && !S.authView && !S.detail && !S.f.msearch) draw();
   lastSig = sig;
+  if (shown && !failed && (S.tab === 'alerts' || S.tab === 'map')) toast(t('upToDate'));
   checkProximity();
   if (S.again) { S.again = false; loadReports(); }
 }
@@ -1103,7 +1235,11 @@ function goTab(tab) {
   if (tab === 'profile') loadMine();
 }
 document.addEventListener('submit', (e) => {
-  if (e.target.id === 'authform') { e.preventDefault(); doAuth(); }
+  const id = e.target.id;
+  if (id === 'authform') { e.preventDefault(); doAuth(); }
+  else if (id === 'forgotform') { e.preventDefault(); doForgot(); }
+  else if (id === 'resetform') { e.preventDefault(); doReset(); }
+  else if (id === 'emailform') { e.preventDefault(); doEmail(); }
 });
 document.addEventListener('click', (e) => {
   const b = e.target.closest('button');
@@ -1121,8 +1257,12 @@ document.addEventListener('click', (e) => {
     return;
   }
   switch (d.a) {
-    case 'authsignin': if (S.authView) { S.authView = 'signin'; S.authErr = ''; return draw(); } return openAuth('signin');
-    case 'authreg': if (S.authView) { S.authView = 'register'; S.authErr = ''; return draw(); } return openAuth('register');
+    case 'authsignin': if (S.authView) { Object.assign(S, { authView: 'signin', authErr: '', authInfo: '', showPw: false }); return draw(); } return openAuth('signin');
+    case 'authreg': if (S.authView) { Object.assign(S, { authView: 'register', authErr: '', authInfo: '', showPw: false }); return draw(); } return openAuth('register');
+    case 'forgot': Object.assign(S, { authView: 'forgot', authErr: '', authInfo: '', showPw: false }); return draw();
+    case 'resendcode': S.f.fem = S.resetEmail; Object.assign(S, { authView: 'forgot', authErr: '' }); return draw();
+    case 'emailedit': Object.assign(S, { emailEdit: true, emailErr: '' }); return draw();
+    case 'emailcancel': Object.assign(S, { emailEdit: false, emailErr: '' }); ['pem', 'ppw'].forEach((k) => delete S.f[k]); return draw();
     case 'togglepw': S.showPw = !S.showPw; return draw();
     case 'guest': S.user.welcomed = true; S.authView = null; persist(); return draw();
     case 'signout': return signOut(false);
@@ -1141,7 +1281,7 @@ document.addEventListener('click', (e) => {
       }
       return;
     case 'mine': S.mine = null; draw(); return loadMine();
-    case 'refresh': S.loadErr = ''; draw(); return loadReports();
+    case 'refresh': S.loadErr = ''; return loadReports(true);
     case 'filters': S.drawer = true; return draw();
     case 'filters2': S.drawer = true; return draw();
     case 'fclose': S.drawer = false; return draw();
@@ -1178,6 +1318,11 @@ document.addEventListener('click', (e) => {
       return;
     }
     case 'closephoto': S.photoView = null; return draw();
+    case 'webpush':
+      if (S.wpBusy) return;
+      S.wpBusy = true; draw();
+      // Started inside the tap itself, as iPhone requires for the permission question.
+      return native.enableWebPush(true).then((ok) => { S.wpBusy = false; toast(ok ? t('wpOk') : t('wpFail')); draw(); });
     case 'cam': return choosePhoto();
     case 'fbphoto': return captureFeedbackPhoto();
     case 'fbphotoclear': clearFbPhoto(); return refreshFb();
@@ -1272,8 +1417,9 @@ loadSaved().finally(() => {
   if (S.user.pref.loc === 'Always allow') ensureMapLocation();
   startProximity();
   loadReports();
-  setInterval(loadReports, 60000);
-  native.onResume(loadReports);
+  setInterval(() => loadReports(), 60000);
+  native.onResume(() => loadReports());
+  window.addEventListener('online', () => loadReports()); // the connection came back: update at once
   native.onBackButton(handleBack);
   native.setupPush((token) => { S.pushToken = token; syncDevice(); }, onPushMessage);
   setTimeout(native.preloadCamera, 2500);

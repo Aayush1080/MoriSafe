@@ -227,7 +227,7 @@ input:focus,select:focus,textarea:focus{border-color:var(--brand2);box-shadow:0 
 /* ---------- full-screen map ---------- */
 .mapwrap{position:absolute;inset:0}
 #map{position:absolute;inset:0;z-index:0;isolation:isolate;background:#dfe9f2}
-.map-top{position:absolute;top:calc(var(--safe-t) + 12px);left:14px;right:14px;z-index:10}
+.map-top{position:absolute;top:calc(var(--safe-t) + 12px);left:14px;right:14px;z-index:12}
 .search{display:flex;align-items:center;gap:10px;height:52px;padding:0 8px 0 14px;border-radius:17px;background:var(--card);color:var(--mut);box-shadow:0 12px 26px -12px rgba(15,27,45,.45)}
 .search input{flex:1;min-width:0;border:0;min-height:0;padding:0;background:none;box-shadow:none;font-size:.92rem}
 .search input:focus{box-shadow:none}
@@ -294,3 +294,5 @@ input:focus,select:focus,textarea:focus{border-color:var(--brand2);box-shadow:0 
 .fbph img{width:44px;height:44px;border-radius:10px;object-fit:cover}
 .fbph span{flex:1}
 .msheet .btn.ghost.sm{margin:6px 0 0;width:100%}
+.iconbtn.spin svg{animation:spin .9s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}

@@ -60,6 +60,30 @@ async def rest(path: str, request: Request):
     return Response(r.content, status_code=r.status_code, headers=keep)
 
 
+@app.get("/auth/v1/admin/users/{uid}")
+async def admin_get_user(uid: str):
+    with db() as c:
+        row = c.execute("select id::text, email from auth.users where id::text = %s", (uid,)).fetchone()
+    if not row:
+        return JSONResponse({"msg": "User not found"}, status_code=404)
+    return {"id": row[0], "email": row[1], "aud": "authenticated", "role": "authenticated"}
+
+
+@app.put("/auth/v1/admin/users/{uid}")
+async def admin_update_user(uid: str, request: Request):
+    """GoTrue admin API: set a new password (the only field the server changes)."""
+    body = await request.json()
+    pw = body.get("password")
+    if not pw or len(pw) < 6:
+        return JSONResponse({"code": 422, "msg": "Password should be at least 6 characters."}, status_code=422)
+    with db() as c:
+        row = c.execute("update auth.users set encrypted_password = crypt(%s, gen_salt('bf')) where id::text = %s "
+                        "returning id::text, email", (pw, uid)).fetchone()
+    if not row:
+        return JSONResponse({"msg": "User not found"}, status_code=404)
+    return {"id": row[0], "email": row[1], "aud": "authenticated", "role": "authenticated"}
+
+
 @app.post("/auth/v1/token")
 async def token(request: Request):
     if request.query_params.get("grant_type") != "password":

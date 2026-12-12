@@ -8,7 +8,7 @@ const who = (a) => {
   return (a?.email || '').split('@')[0].replace(/[._\d]+/g, ' ').trim().replace(/\b\w/g, (c) => c.toUpperCase());
 };
 
-export default function AdminNavbar({ title, home, query, setQuery, pending, onMenu, admin, synced, onRefresh }) {
+export default function AdminNavbar({ title, home, query, setQuery, pending, onMenu, admin, synced, onRefresh, busy, failed }) {
   const box = useRef(null);
   useEffect(() => { // Ctrl/Cmd + K jumps to search
     const k = (e) => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); box.current?.focus(); } };
@@ -29,9 +29,9 @@ export default function AdminNavbar({ title, home, query, setQuery, pending, onM
           className="h-10 w-full rounded-xl border border-slate-200 bg-white pl-9 pr-16 text-sm outline-none focus:border-blue-500 focus:ring-4 focus:ring-blue-500/15" />
         <kbd className="absolute right-2.5 top-2.5 rounded-md bg-slate-100 px-1.5 py-0.5 font-sans text-[11px] text-slate-500">Ctrl K</kbd>
       </label>
-      <button onClick={onRefresh} title={synced ? `Updated ${synced.toLocaleTimeString()} · refreshes every 30 s. Click to refresh now.` : 'Refresh'}
-        className="flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-700">
-        <span className="h-2 w-2 rounded-full bg-emerald-500 shadow-[0_0_0_4px_rgba(16,185,129,.2)]" />Live<RotateCw size={12} className="ml-0.5 opacity-60" />
+      <button onClick={onRefresh} title={failed ? `Cannot reach the server${synced ? ` · showing reports from ${synced.toLocaleTimeString()}` : ''}. Click to try again.` : synced ? `Updated ${synced.toLocaleTimeString()} · refreshes every 30 s. Click to refresh now.` : 'Refresh'}
+        className={`flex items-center gap-1.5 rounded-full px-3 py-2 text-xs font-bold ${failed ? 'bg-red-50 text-red-700' : 'bg-emerald-50 text-emerald-700'}`}>
+        <span className={`h-2 w-2 rounded-full ${failed ? 'bg-red-500 shadow-[0_0_0_4px_rgba(239,68,68,.2)]' : 'bg-emerald-500 shadow-[0_0_0_4px_rgba(16,185,129,.2)]'}`} />{failed ? 'Offline' : busy ? 'Updating…' : 'Live'}<RotateCw size={12} className={`ml-0.5 opacity-60 ${busy ? 'animate-spin' : ''}`} />
       </button>
       <div className="relative grid h-10 w-10 place-items-center rounded-xl border border-slate-200 bg-white" title={`${pending} waiting for review`}>
         <Bell size={18} />{pending > 0 && <span className="absolute right-2 top-2 h-2 w-2 rounded-full border-2 border-white bg-red-500" />}

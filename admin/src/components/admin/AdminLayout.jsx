@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { ShieldCheck, WifiOff } from 'lucide-react';
 import AdminSidebar from './AdminSidebar';
@@ -42,7 +42,8 @@ export default function AdminLayout() {
   const { pathname } = useLocation();
   const navigate = useNavigate();
   const [admin, setAdmin] = useState(null), [checking, setChecking] = useState(true), [notice, setNotice] = useState(''), [offline, setOffline] = useState(false);
-  const [reports, setReports] = useState([]), [loading, setLoading] = useState(true), [error, setError] = useState(''), [synced, setSynced] = useState(null);
+  const [reports, setReports] = useState([]), [loading, setLoading] = useState(true), [error, setError] = useState(''), [synced, setSynced] = useState(null), [refreshing, setRefreshing] = useState(false);
+  const loadSeq = useRef(0), retryTimer = useRef(null), flight = useRef(0);
   const [query, setQuery] = useState(''), [menu, setMenu] = useState(false);
   const [selected, setSelected] = useState(null), [action, setAction] = useState(null), [busy, setBusy] = useState(false), [toast, setToast] = useState(null);
 
@@ -58,17 +59,36 @@ export default function AdminLayout() {
     check();
   }, [check]);
 
-  const load = useCallback(async (quiet) => {
+  // Loads the reports. The newest load wins: an older one that answers late is ignored, so a slow or stalled request can never
+  // block the next one. `manual` (the person pressed refresh) says "Up to date" when done. After a failure it tries again soon.
+  const load = useCallback(async (quiet, manual) => {
+    if (quiet && flight.current && Date.now() - flight.current < 60000) return; // an automatic update waits for the one still running (it ends within a minute)
+    const mine = ++loadSeq.current;
+    flight.current = Date.now();
+    clearTimeout(retryTimer.current);
     if (!quiet) setLoading(true);
-    try { setReports(await fetchAllReports()); setError(''); setSynced(new Date()); }
-    catch (e) { if (e.status !== 401) setError(e.message); }
-    finally { setLoading(false); }
+    setRefreshing(true);
+    try {
+      const list = await fetchAllReports();
+      if (mine !== loadSeq.current) return;
+      setReports(list); setError(''); setSynced(new Date());
+      if (manual) { setToast({ type: 'ok', text: 'Up to date.' }); setTimeout(() => setToast(null), 2500); }
+    } catch (e) {
+      if (mine !== loadSeq.current) return;
+      if (e.status !== 401) { setError(e.message); retryTimer.current = setTimeout(() => load(true), 15000); }
+    } finally {
+      if (mine === loadSeq.current) { flight.current = 0; setLoading(false); setRefreshing(false); }
+    }
   }, []);
   useEffect(() => {
     if (!admin) return undefined;
     load();
     const timer = setInterval(() => load(true), 30000); // new submissions appear without reloading
-    return () => clearInterval(timer);
+    // coming back to the app, or the connection coming back, updates at once (the timer above pauses while the app is in the background)
+    const wake = () => { if (document.visibilityState === 'visible') load(true); };
+    document.addEventListener('visibilitychange', wake);
+    window.addEventListener('online', wake);
+    return () => { clearInterval(timer); clearTimeout(retryTimer.current); document.removeEventListener('visibilitychange', wake); window.removeEventListener('online', wake); };
   }, [admin, load]);
 
   // Android app: alert this phone when a new report needs review. Tapping the alert opens the review queue.
@@ -131,7 +151,7 @@ export default function AdminLayout() {
       <AdminSidebar open={menu} onClose={() => setMenu(false)} onLogout={signOut} pending={stats.pending} admin={admin} />
       <div className="min-w-0 flex-1">
         <AdminNavbar title={TITLES[pathname] || 'Admin'} home={pathname === '/admin' || pathname === '/admin/'} query={query} setQuery={setQuery} pending={stats.pending}
-          onMenu={() => setMenu(true)} admin={admin} synced={synced} onRefresh={() => load()} />
+          onMenu={() => setMenu(true)} admin={admin} synced={synced} onRefresh={() => load(false, true)} busy={refreshing} failed={!!error} />
         <main className="space-y-4 px-5 pb-8 pt-3 lg:px-7">
           {error && <div className="rounded-xl bg-red-50 p-3 text-sm font-semibold text-red-700" role="alert">{error} <button className="underline" onClick={() => load()}>Retry</button></div>}
           {loading && !reports.length ? <p className="text-slate-500">Loading reports…</p> : <Outlet context={{ reports, stats, query, view: setSelected, ask, can, notify }} />}

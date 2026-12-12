@@ -8,10 +8,13 @@ import logging
 import os
 import re
 import secrets
+import smtplib
+import ssl
 import threading
 import time
 from dataclasses import dataclass
 from datetime import date
+from email.message import EmailMessage
 from functools import lru_cache
 
 import httpx
@@ -45,6 +48,12 @@ class Settings:
     rate_limits: bool
     human_check: bool
     audit_keep: int
+    smtp_host: str | None = None
+    smtp_port: int = 587
+    smtp_user: str | None = None
+    smtp_password: str | None = None
+    smtp_from: str | None = None
+    proxy_key: str | None = None
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -68,6 +77,12 @@ class Settings:
             rate_limits=os.getenv("RATE_LIMITS", "on").lower() != "off",
             human_check=os.getenv("HUMAN_CHECK", "on").lower() != "off",
             audit_keep=int(os.getenv("AUDIT_KEEP", "100")),
+            smtp_host=os.getenv("SMTP_HOST") or None,
+            smtp_port=int(os.getenv("SMTP_PORT", "587")),
+            smtp_user=os.getenv("SMTP_USER") or None,
+            smtp_password=os.getenv("SMTP_PASSWORD") or None,
+            smtp_from=os.getenv("SMTP_FROM") or os.getenv("SMTP_USER") or None,
+            proxy_key=(os.getenv("PROXY_KEY") or "").strip() or None,
         )
 
 
@@ -123,8 +138,19 @@ def device_hash(device_id: str | None) -> str | None:
     return hmac.new(settings().app_secret.encode(), b"device:" + device_id.lower().encode(), hashlib.sha256).hexdigest()
 
 
+_IP_TEXT = re.compile(r"^[0-9a-fA-F:.]{3,45}$")
+
+
 def client_ip(request: Request) -> str:
     # Behind a proxy (Render, Railway...), run uvicorn with --proxy-headers so this is the real client.
+    # Behind the MoriSafe edge Worker, every request arrives from the Worker, so the Worker passes the visitor's address
+    # in X-MoriSafe-Client-IP. It is believed only when X-MoriSafe-Proxy-Key matches PROXY_KEY, so nobody else can fake it.
+    key = settings().proxy_key
+    if key:
+        sent = request.headers.get("x-morisafe-proxy-key", "")
+        ip = request.headers.get("x-morisafe-client-ip", "").strip()
+        if sent and hmac.compare_digest(sent.encode(), key.encode()) and _IP_TEXT.match(ip):
+            return ip
     return request.client.host if request.client else "unknown"
 
 
@@ -310,7 +336,7 @@ def nid_masked(nid: str) -> str:
     return nid[0] + "*" * 9 + nid[-4:]
 
 
-def check_password(password: str, nid: str) -> None:
+def check_password(password: str, nid: str | None = None) -> None:
     def bad(msg):
         raise ApiError(422, "weak_password", msg, [{"field": "password", "message": msg}])
     if len(password) < 8:
@@ -321,7 +347,7 @@ def check_password(password: str, nid: str) -> None:
         bad("Use at least one letter and one number in your password.")
     if password.lower() in COMMON_PASSWORDS or len(set(password)) < 4:
         bad("That password is too easy to guess. Choose another one.")
-    if nid.lower() in password.lower() or nid[1:7] in password:
+    if nid and (nid.lower() in password.lower() or nid[1:7] in password):
         bad("Your password must not contain your NID number or date of birth.")
 
 
@@ -365,19 +391,21 @@ class User:
     role: str
     nid_masked: str
     phone: str | None = None
+    email: str | None = None
 
     def public(self) -> dict:
+        # The address itself is never sent back to the phone, only a hint such as j***@gmail.com.
         return {"id": self.id, "full_name": self.full_name, "role": self.role, "nid_masked": self.nid_masked,
-                "phone": self.phone}
+                "phone": self.phone, "email": email_hint(self.email), "has_email": bool(self.email)}
 
 
-USER_COLS = "id,full_name,role,nid_masked,phone,disabled"
+USER_COLS = "id,full_name,role,nid_masked,phone,email,disabled"
 USER_TOKEN_DAYS = 30
 
 
 def user_from_row(r: dict) -> User:
     return User(id=r["id"], full_name=r["full_name"], role=r.get("role") or "citizen", nid_masked=r["nid_masked"],
-                phone=r.get("phone"))
+                phone=r.get("phone"), email=r.get("email"))
 
 
 def issue_user_token(user: User) -> dict:
@@ -417,10 +445,64 @@ def current_user(user: User | None = Depends(optional_user)) -> User:
     return user
 
 
+# ================================================================ e-mail (password reset)
+_EMAIL = re.compile(r"^[^@\s]{1,64}@[^@\s]+\.[^@\s]{2,}$")
+RESET_MINUTES = 15   # how long an e-mailed code works
+RESET_TRIES = 5      # wrong guesses allowed before the code is thrown away
+
+
+def clean_email(raw: str | None) -> str:
+    email = (raw or "").strip().lower()
+    if len(email) > 254 or not _EMAIL.match(email) or ".." in email:
+        raise ApiError(422, "validation_error", "Enter a valid email address.", [{"field": "email", "message": "format"}])
+    return email
+
+
+def email_hint(email: str | None) -> str | None:
+    """j***@gmail.com: enough for a person to recognise their own address."""
+    if not email or "@" not in email:
+        return None
+    name, _, domain = email.partition("@")
+    return f"{name[:1]}***@{domain}"
+
+
+def email_ready() -> bool:
+    s = settings()
+    return bool(s.smtp_host and s.smtp_from)
+
+
+def send_email(to: str, subject: str, body: str) -> None:
+    """Plain-text mail through the SMTP account in .env. Runs in the background after the reply was sent, so it
+    never raises: a failure is logged (without the address or the message text)."""
+    s = settings()
+    if not email_ready():
+        log.warning("e-mail not sent: SMTP_HOST / SMTP_FROM are not set")
+        return
+    msg = EmailMessage()
+    msg["From"], msg["To"], msg["Subject"] = s.smtp_from, to, subject
+    msg.set_content(body)
+    try:
+        if s.smtp_port == 465:
+            smtp = smtplib.SMTP_SSL(s.smtp_host, s.smtp_port, timeout=20, context=ssl.create_default_context())
+        else:
+            smtp = smtplib.SMTP(s.smtp_host, s.smtp_port, timeout=20)
+            smtp.starttls(context=ssl.create_default_context())
+        with smtp:
+            if s.smtp_user:
+                smtp.login(s.smtp_user, s.smtp_password or "")
+            smtp.send_message(msg)
+    except Exception as exc:  # noqa: BLE001
+        log.error("e-mail could not be sent: %s", type(exc).__name__)
+
+
+def reset_code_hash(user_id: str, code: str) -> str:
+    return hmac.new(settings().app_secret.encode(), f"reset:{user_id}:{code}".encode(), hashlib.sha256).hexdigest()
+
+
 # ================================================================ human verification (anti-spam)
 # Proof of work: the server hands out a signed, single-use challenge and the app must find a nonce whose
 # SHA-256 starts with N zero bits. About a second for one person; very expensive for a bot sending thousands.
-POW_BITS = {"register": 16, "report": 15, "login": 12}
+POW_BITS = {"register": 16, "report": 15, "login": 12, "reset": 14}
 POW_TTL = 600
 _pow_used: dict[str, float] = {}
 _pow_lock = threading.Lock()

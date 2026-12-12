@@ -2,6 +2,9 @@
 /api/admin/* need an admin session token."""
 from __future__ import annotations
 
+import hmac
+import re
+import secrets
 import uuid
 from datetime import timedelta
 from typing import Literal
@@ -10,8 +13,8 @@ from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, Header, Que
 from pydantic import BaseModel, Field
 
 from . import push
-from .core import (Admin, ApiError, User, burn_password_time, check_password, client_ip, current_admin, current_user, db,
-                   device_hash, hash_password, issue_admin_token, issue_challenge, issue_user_token, limiter, load_admin, log,
+from .core import (RESET_MINUTES, RESET_TRIES, Admin, ApiError, User, burn_password_time, check_password, clean_email, client_ip,
+                   current_admin, current_user, db, device_hash, email_ready, reset_code_hash, send_email, hash_password, issue_admin_token, issue_challenge, issue_user_token, limiter, load_admin, log,
                    nid_hash, nid_masked, optional_user, prune_audit, require, revoke, settings, supabase_password_login,
                    user_from_row, validate_nid, verify_human, verify_password, USER_COLS)
 from .rules import (CATEGORIES, CURRENT_HOURS, DUPLICATE_KM, STATUSES, TOWNS, admin_item, clean_text, distance_km,
@@ -311,7 +314,7 @@ def report_feedback(report_id: uuid.UUID, request: Request, background: Backgrou
 
 # ================================================================ citizen accounts
 @router.get("/auth/challenge")
-def human_challenge(request: Request, purpose: Literal["register", "report", "login"]):
+def human_challenge(request: Request, purpose: Literal["register", "report", "login", "reset"]):
     limiter.hit(f"challenge:ip:{client_ip(request)}", 120, 600)
     return issue_challenge(purpose)
 
@@ -320,6 +323,7 @@ class RegisterIn(BaseModel):
     nid: str = Field(..., max_length=32)
     full_name: str = Field(..., max_length=120)
     phone: str | None = Field(None, max_length=32)
+    email: str = Field(..., max_length=254)   # needed to reset a forgotten password
     password: str = Field(..., max_length=200)
 
 
@@ -337,19 +341,23 @@ def register(body: RegisterIn, request: Request, x_human_proof: str | None = Hea
         if not 7 <= len(digits) <= 8:
             raise ApiError(422, "validation_error", "Enter a 7 or 8 digit Mauritius phone number.", [{"field": "phone", "message": "format"}])
         phone = "+230 " + digits
+    email = clean_email(body.email)
     check_password(body.password, nid)
     verify_human(x_human_proof, "register")
     h = nid_hash(nid)
     taken = ApiError(409, "nid_registered", "An account with this NID already exists. Sign in instead.")
+    email_taken = ApiError(409, "email_taken", "This email address is already used by another account.")
     if db().table("users").select("id").eq("nid_hash", h).limit(1).execute().data:
         raise taken
+    if db().table("users").select("id").eq("email", email).limit(1).execute().data:
+        raise email_taken
     try:
-        row = db().table("users").insert({"nid_hash": h, "nid_masked": nid_masked(nid), "full_name": name, "phone": phone,
+        row = db().table("users").insert({"nid_hash": h, "nid_masked": nid_masked(nid), "full_name": name, "phone": phone, "email": email,
                                           "password_hash": hash_password(body.password),
                                           "last_login_at": now_utc().isoformat()}).execute().data[0]
     except Exception as exc:
         if "duplicate" in str(exc).lower() or "23505" in str(exc):
-            raise taken
+            raise email_taken if "email" in str(exc).lower() else taken
         raise
     log.info("citizen account %s created", row["id"])
     return issue_user_token(user_from_row(row))
@@ -393,6 +401,97 @@ def citizen_login(body: LoginNidIn, request: Request, x_human_proof: str | None 
 @router.get("/auth/me")
 def citizen_me(user: User = Depends(current_user)):
     return {"user": user.public()}
+
+
+class ForgotIn(BaseModel):
+    email: str = Field(..., max_length=254)
+
+
+@router.post("/auth/forgot")
+def forgot_password(body: ForgotIn, request: Request, background: BackgroundTasks, x_human_proof: str | None = Header(default=None)):
+    """Sends a 6-digit code to the e-mail an account was created with. The reply is the same whether or not the
+    address belongs to an account, so this cannot be used to find out who is registered."""
+    limiter.hit(f"forgot:ip:{client_ip(request)}", 10, 3600)
+    email = clean_email(body.email)
+    limiter.hit(f"forgot:email:{email}", 3, 3600)
+    verify_human(x_human_proof, "reset")
+    if not email_ready():
+        raise ApiError(503, "email_not_set_up", "Resetting a password by email is not available yet. Contact MoriSafe support.")
+    rows = db().table("users").select("id,full_name,disabled,reset_expires_at").eq("email", email).limit(1).execute().data
+    if rows and not rows[0].get("disabled"):
+        u, now = rows[0], now_utc()
+        fresh = u.get("reset_expires_at") and parse_ts(u["reset_expires_at"]) - now > timedelta(minutes=RESET_MINUTES - 1)
+        if not fresh:  # a code was sent less than a minute ago: do not send another
+            code = f"{secrets.randbelow(10 ** 6):06d}"
+            db().table("users").update({"reset_code_hash": reset_code_hash(u["id"], code),
+                                        "reset_expires_at": (now + timedelta(minutes=RESET_MINUTES)).isoformat(),
+                                        "reset_attempts": 0}).eq("id", u["id"]).execute()
+            background.add_task(send_email, email, "Your MoriSafe password reset code",
+                                f"Hello {u['full_name'].split()[0]},\n\nYour MoriSafe password reset code is {code}\n\n"
+                                f"It works for {RESET_MINUTES} minutes. If you did not ask for it, ignore this email: "
+                                "your password has not changed.\n\nMoriSafe")
+    return {"sent": True, "minutes": RESET_MINUTES}
+
+
+class ResetIn(BaseModel):
+    email: str = Field(..., max_length=254)
+    code: str = Field(..., max_length=16)
+    new_password: str = Field(..., max_length=200)
+
+
+@router.post("/auth/reset")
+def reset_password(body: ResetIn, request: Request, background: BackgroundTasks):
+    limiter.hit(f"reset:ip:{client_ip(request)}", 30, 3600)
+    email = clean_email(body.email)
+    limiter.hit(f"reset:email:{email}", 15, 3600)
+    code = re.sub(r"\D", "", body.code)
+    wrong = ApiError(400, "invalid_code", "That code is wrong or has expired. Ask for a new one.")
+    rows = db().table("users").select("id,full_name,disabled,reset_code_hash,reset_expires_at,reset_attempts").eq("email", email).limit(1).execute().data
+    if not rows:
+        burn_password_time(body.new_password)
+        raise wrong
+    u, now = rows[0], now_utc()
+    if (u.get("disabled") or not u.get("reset_code_hash") or not u.get("reset_expires_at")
+            or parse_ts(u["reset_expires_at"]) < now or (u.get("reset_attempts") or 0) >= RESET_TRIES):
+        raise wrong
+    if len(code) != 6 or not hmac.compare_digest(reset_code_hash(u["id"], code), u["reset_code_hash"]):
+        tries = (u.get("reset_attempts") or 0) + 1
+        db().table("users").update({"reset_attempts": tries, **({"reset_code_hash": None, "reset_expires_at": None} if tries >= RESET_TRIES else {})}).eq("id", u["id"]).execute()
+        raise wrong
+    check_password(body.new_password)  # a weak password keeps the code usable so they can try another
+    db().table("users").update({"password_hash": hash_password(body.new_password), "reset_code_hash": None, "reset_expires_at": None,
+                                "reset_attempts": 0, "failed_logins": 0, "locked_until": None}).eq("id", u["id"]).execute()
+    log.info("citizen account %s password reset", u["id"])
+    background.add_task(send_email, email, "Your MoriSafe password was changed",
+                        f"Hello {u['full_name'].split()[0]},\n\nThe password of your MoriSafe account was just changed. "
+                        "If this was not you, reset it again now and contact MoriSafe support.\n\nMoriSafe")
+    return {"reset": True}
+
+
+class EmailIn(BaseModel):
+    email: str = Field(..., max_length=254)
+    password: str = Field(..., min_length=1, max_length=200)
+
+
+@router.put("/auth/me/email")
+def set_recovery_email(body: EmailIn, request: Request, user: User = Depends(current_user)):
+    """Accounts made before e-mail was required add theirs here (and anyone can change it). Needs the password."""
+    limiter.hit(f"setemail:{user.id}", 10, 3600)
+    email = clean_email(body.email)
+    rows = db().table("users").select("password_hash").eq("id", user.id).limit(1).execute().data
+    if not rows or not verify_password(body.password, rows[0]["password_hash"]):
+        raise ApiError(401, "invalid_credentials", "Your password is incorrect.")
+    taken = ApiError(409, "email_taken", "This email address is already used by another account.")
+    other = db().table("users").select("id").eq("email", email).limit(1).execute().data
+    if other and other[0]["id"] != user.id:
+        raise taken
+    try:
+        row = db().table("users").update({"email": email, "reset_code_hash": None, "reset_expires_at": None, "reset_attempts": 0}).eq("id", user.id).execute().data[0]
+    except Exception as exc:
+        if "duplicate" in str(exc).lower() or "23505" in str(exc):
+            raise taken
+        raise
+    return {"user": user_from_row(row).public()}
 
 
 # ================================================================ devices (notification preferences)
@@ -466,6 +565,41 @@ def admin_logout(authorization: str | None = Header(default=None)):
 @router.get("/admin/me")
 def admin_me(admin: Admin = Depends(current_admin)):
     return {"admin": admin.public()}
+
+
+class PasswordChangeIn(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=200)
+    new_password: str = Field(..., max_length=200)
+
+
+@router.post("/admin/password")
+def admin_change_password(body: PasswordChangeIn, admin: Admin = Depends(current_admin)):
+    """Any administrator can change their own dashboard password (it lives in Supabase Auth)."""
+    limiter.hit(f"adminpw:{admin.id}", 6, 900)
+    email = (admin.email or "").strip().lower()
+    if not email:  # the admins row has no e-mail saved: ask Supabase Auth
+        r = _gotrue("GET", f"/admin/users/{admin.id}")
+        email = ((r.json() if r.status_code == 200 else {}).get("email") or "").strip().lower()
+    if not email or supabase_password_login(email, body.current_password) != admin.id:
+        # not 401: the dashboard treats a 401 as "session ended" and would sign the administrator out
+        raise ApiError(400, "wrong_password", "Your current password is incorrect.")
+    pw = body.new_password
+    def weak(msg):
+        raise ApiError(422, "weak_password", msg, [{"field": "new_password", "message": "weak"}])
+    if len(pw) < 10:
+        weak("Use at least 10 characters.")
+    if len(pw) > 128:
+        weak("Use 128 characters or fewer.")
+    if not re.search(r"[A-Za-z]", pw) or not re.search(r"\d", pw):
+        weak("Use at least one letter and one number.")
+    if pw == body.current_password:
+        weak("Choose a password that is different from your current one.")
+    r = _gotrue("PUT", f"/admin/users/{admin.id}", json={"password": pw})
+    if r.status_code not in (200, 201):
+        log.warning("admin password change refused by Supabase %s: %s", r.status_code, r.text[:200])
+        raise ApiError(422, "auth_update_failed", "Supabase did not accept this password. Try a longer one with letters and numbers.")
+    _audit(admin, None, "password_change")
+    return {"changed": True}
 
 
 class AdminDeviceIn(BaseModel):

@@ -57,7 +57,6 @@ free Render plan sleeps when idle and blocks outgoing mail ports, so password-re
 | `start-all.ps1` | Windows: runs API, dashboard and app on the laptop in one go |
 | `start-phone.ps1` | Windows: runs everything behind a temporary public HTTPS link for phones |
 | `e2e/` | Browser end-to-end test (see Testing) |
-| `legacy/` | The original HTML prototypes, kept for reference |
 
 ## Requirements
 

@@ -6,7 +6,7 @@ report; approved reports appear in the public Alerts list and Map for 48 hours.
 
 **Try it online, nothing to install:**
 
-- **Interactive demo:** a demo folder containing an interactive demonstration of Morisafe is included as well as a video demonstration (the citizen app and the admin dashboard side by side,
+- **Interactive demo:** a demo folder containing an interactive demonstration of MoriSafe is included as well as a video demonstration (the citizen app and the admin dashboard side by side,
   with a simulated server; use "Demo guide" at the top for a walkthrough)
 
 MoriSafe is not an emergency dispatch service. In immediate danger, call 999 (Police), 114 (SAMU) or 115 (Fire).

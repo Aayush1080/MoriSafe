@@ -4,6 +4,12 @@ Community incident reporting and public alerts for Mauritius. Citizens report ha
 flooding, falling debris, other) with a photo and location from their phone; administrators review each
 report; approved reports appear in the public Alerts list and Map for 48 hours.
 
+**Try it online, nothing to install:**
+
+- **Interactive demo:** https://aayush1080.github.io/MoriSafe/ (the citizen app and the admin dashboard side by side,
+  with a simulated server; use "Demo guide" at the top for a walkthrough)
+- **Video demonstration (2 min 14 s):** https://aayush1080.github.io/MoriSafe/video.html
+
 MoriSafe is not an emergency dispatch service. In immediate danger, call 999 (Police), 114 (SAMU) or 115 (Fire).
 
 ```

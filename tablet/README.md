@@ -32,7 +32,6 @@ This makes `MoriSafe-tablet.zip` in your TEMP folder (Explorer opens on it). It 
 2. Copy `morisafe-edge.txt` to the tablet's Download folder.
 3. **Tablet:** `bash ~/morisafe/tablet/edge-setup.sh` (it stores the address and key in `server/.env`, then removes the file).
 4. Delete `morisafe-edge.txt` from the laptop too. It holds the shared key.
-5. Build the apps once with the permanent address: `C:\mb\build-both.bat https://morisafe.YOURNAME.workers.dev`
 
 ## Every time
 

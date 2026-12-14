@@ -1,6 +1,6 @@
 # MoriSafe Admin
 
-The reviewers' dashboard (React, Tailwind). It runs as a website and as an Android app (`android/`, package `mu.morisafe.admin`).
+The reviewers' dashboard (React, Tailwind). It runs as a website.
 
 ## Website
 1. `npm install`
@@ -9,12 +9,6 @@ The reviewers' dashboard (React, Tailwind). It runs as a website and as an Andro
 
 When the server hosts it (the tablet and Docker setups), build it with `VITE_API_URL` empty so it calls the server it is
 loaded from: `npx vite build`, then copy `dist` to `server/site/admin`. It is then at `https://<your address>/admin`.
-
-## Android app
-Build with `npm run android` (or the laptop scripts, see `../laptop-build/README.txt`). The server address comes from
-`.env.android`; use the permanent Cloudflare Worker address so the app never needs rebuilding when the tunnel changes. The
-app keeps the reviewer signed in for 30 days and, once Firebase is set up (`android/app/google-services.json` and
-`VITE_PUSH_ENABLED=true`), sends a push alert when a new report arrives.
 
 ## Pages
 Overview (review queue, live map, history), Review queue, Incident map, Analytics, Citizen accounts (disable an account),

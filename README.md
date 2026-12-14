@@ -8,7 +8,7 @@ MoriSafe is not an emergency dispatch service. In immediate danger, call 999 (Po
 
 ```
  Citizen app (app/)               Admin dashboard (admin/)
- web page or Android app          web page or Android app
+ web page in a browser            web page in a browser
             │  HTTPS                         │  HTTPS, admin session token
             └───────────────┬────────────────┘
                             ▼
@@ -37,7 +37,6 @@ MoriSafe is not an emergency dispatch service. In immediate danger, call 999 (Po
 | Permanent address | A free Cloudflare Worker | `edge/`. Phones and browsers only ever use this address |
 | Link to the tablet | A Cloudflare quick tunnel | Its address changes when it restarts; the Worker is told the new one automatically |
 | Database, photos, admin sign-in | Supabase (free plan) | `server/migrations/` |
-| Android apps (APK) | Built on a Windows laptop | `laptop-build/build-both.bat`, see "Android apps" below |
 
 The Dockerfile and `render.yaml` are an alternative: one container on Render serving the app, dashboard and API. The
 free Render plan sleeps when idle and blocks outgoing mail ports, so password-reset emails do not work there.
@@ -46,13 +45,11 @@ free Render plan sleeps when idle and blocks outgoing mail ports, so password-re
 
 | Folder or file | What it is |
 |---|---|
-| `app/` | Citizen app: web and Android (Capacitor). `src/main.js` is the whole UI, `src/api.js` every call to the server, `src/pow.js` the human check. `public/` and `web-push/` hold browser push; `android/` is the generated Android project |
-| `admin/` | Admin dashboard (React, Tailwind): web, and an Android app (`android/`) that stays signed in and receives new-report alerts |
+| `app/` | Citizen app (web). `src/main.js` is the whole UI, `src/api.js` every call to the server, `src/pow.js` the human check. `public/` and `web-push/` hold browser push |
+| `admin/` | Admin dashboard (React, Tailwind) for the web |
 | `server/` | API server (`server.py` → `app/`), database migrations, tests and a local test stack |
 | `tablet/` | Runs the server on an Android tablet: set-up, start and stop scripts, and the watcher |
 | `edge/` | The Cloudflare Worker that gives the tablet a permanent address |
-| `laptop-build/` | Windows scripts that build both Android apps from a build copy in `C:\mb` |
-| `build-apk.ps1`, `build-admin-apk.ps1` | Original per-app APK build scripts, run from this folder |
 | `Dockerfile`, `render.yaml` | Alternative hosting on Render (see above) |
 | `start-all.ps1` | Windows: runs API, dashboard and app on the laptop in one go |
 | `start-phone.ps1` | Windows: runs everything behind a temporary public HTTPS link for phones |
@@ -62,7 +59,6 @@ free Render plan sleeps when idle and blocks outgoing mail ports, so password-re
 
 - Python 3.12 or newer, Node.js 20 or newer, Git
 - A free [Supabase](https://supabase.com) project (database, auth and photo storage)
-- For the Android apps: Java 21 and the Android SDK (or Android Studio)
 - For the tablet: Termux from F-Droid. For the permanent address: a free Cloudflare account
 - Optional: an SMTP account (for example Gmail with an app password) so citizens can reset a forgotten password by
   email, and a Firebase project for push notifications
@@ -158,34 +154,7 @@ cp .env.example .env        # VITE_API_URL = your server's HTTPS address
 npm run dev                 # http://localhost:5174
 ```
 
-### 5. Android apps
-
-Both apps are Capacitor projects (`app/android`, `admin/android`; package names `mu.morisafe.app` and
-`mu.morisafe.admin`). The server address is written into an APK when it is built, so build against the **permanent
-address** (the Worker's `https://morisafe.<name>.workers.dev`) and the APK never needs rebuilding when the tunnel changes.
-Android blocks plain `http://`, so the address must be HTTPS.
-
-**With the laptop build copy (what is used now):** the apps are built in `C:\mb` (outside OneDrive, whose file locks break
-Gradle). Run `build-apk.ps1 -Link https://morisafe.<name>.workers.dev` and `build-admin-apk.ps1 -Link ...` from the project
-folder to refresh `C:\mb\app` and `C:\mb\admin` and build. When the app code has not changed, `laptop-build\build-both.bat`
-(copied into `C:\mb`) rebuilds both without copying anything, keeping the last address or taking a new one. The results are
-`C:\mb\MoriSafe-app.apk` and `C:\mb\MoriSafe-admin.apk`; `laptop-build\README.txt` has the details. The address and the push
-switch are kept in `.env.android` in each build copy:
-
-```
-VITE_API_URL=https://morisafe.<name>.workers.dev
-VITE_PUSH_ENABLED=true        # written automatically when android/app/google-services.json exists (see Notifications)
-```
-
-**By hand:** put the address in `app/.env.android`, then in `app/`: `npx vite build --mode android && npx cap sync android`,
-and in `app/android/`: `gradlew.bat assembleRelease` (with `JAVA_HOME` set to Java 21). A release build is signed with
-the key named in `app/android/keystore.properties` (the key file and that file are both git-ignored). Keep that key:
-Android only accepts an update signed with the same key. Without it the scripts build a debug APK, which is fine for demos.
-
-The citizen app is locked to portrait. iOS: `npx cap add ios` on a Mac, then open in Xcode; the code is platform-neutral.
-On an iPhone the web app can also be added to the Home Screen.
-
-### 6. Host it on a tablet (permanent address)
+### 5. Host it on a tablet (permanent address)
 
 Full instructions are in `tablet/README.md` (the server, tunnel and watcher) and `edge/README.txt` (the Worker). In short:
 
@@ -193,7 +162,6 @@ Full instructions are in `tablet/README.md` (the server, tunnel and watcher) and
 2. In Termux, `bash ~/morisafe/tablet/setup-tablet.sh` once, then `bash ~/morisafe/tablet/start-tablet.sh` every time.
 3. Once, put the Worker on a free Cloudflare account (`edge/`), copy `morisafe-edge.txt` to the tablet, and run
    `bash ~/morisafe/tablet/edge-setup.sh`. Delete `morisafe-edge.txt` afterwards: it holds the shared key.
-4. Build the apps once against the Worker's address.
 
 ## Demo script (about 4 minutes)
 
@@ -213,8 +181,6 @@ Full instructions are in `tablet/README.md` (the server, tunnel and watcher) and
 6. Dashboard → Mark resolved: the incident and its photos are deleted. (Approved and rejected reports are also deleted
    automatically 48 hours after the decision.)
 7. Forgot password: sign-in screen → "Forgot password?" → email → 6-digit code → new password (needs the SMTP settings).
-8. Admin Android app: sign in once and it stays signed in for 30 days; a new report sends reviewers a push alert (needs
-   Firebase).
 
 ## API
 
@@ -326,18 +292,12 @@ is sent, and results are cached in `public.translations`.
   and shows a notification matching the incident types and the "within 1 km" choice set in Profile. On a phone this only
   happens while the app is open or recently backgrounded.
 - **Background push** needs a Firebase project (cannot be configured without your account):
-  1. Firebase console → add an Android app with package `mu.morisafe.app` (and `mu.morisafe.admin` for the admin app) →
-     download each `google-services.json` into `app/android/app/` and `admin/android/app/`. These files are git-ignored.
-  2. Project settings → Service accounts → Generate new private key. Put the file's path (or its JSON) in the server's
-     `FIREBASE_SERVICE_ACCOUNT`.
-  3. Rebuild the apps. `build-apk.ps1` and `build-admin-apk.ps1` write `VITE_PUSH_ENABLED=true` into `.env.android` by
-     themselves when `google-services.json` is present; by hand, set it yourself. (Leave it `false` until step 1 is done:
-     registering for push without `google-services.json` crashes the Android app on start.)
-  4. For iPhone and browsers, fill in `app/public/push-config.js` (blank means web push is off). `app/web-push/build.sh`
-     rebuilds the browser push files.
-  Citizens then get a push when a report of a type they follow is approved (optionally only within 1 km). Reviewers get a
-  push on their admin phone when a new report arrives, and when 10 people say an incident is gone. The push code has
-  automated tests with a stand-in for Firebase; delivery to a real phone depends on your Firebase project.
+  1. Firebase console → Project settings → Service accounts → Generate new private key. Put the file's path (or its
+     JSON) in the server's `FIREBASE_SERVICE_ACCOUNT`.
+  2. Fill in `app/public/push-config.js` (blank means web push is off). `app/web-push/build.sh` rebuilds the browser push
+     files.
+  Citizens then get a browser push when a report of a type they follow is approved (optionally only within 1 km). The
+  push code has automated tests with a stand-in for Firebase; delivery to a real device depends on your Firebase project.
 
 ## Testing
 

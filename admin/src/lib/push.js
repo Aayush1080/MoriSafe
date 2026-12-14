@@ -1,6 +1,6 @@
 // Alerts on the reviewer's phone when a citizen sends a new report that needs review (Android app only).
 // Needs VITE_PUSH_ENABLED=true AND android/app/google-services.json in the build: registering for push without
-// Firebase configured crashes the app on Android, so build-admin-apk.ps1 sets the flag only when the file exists.
+// Firebase configured crashes the app on Android, so set the flag only when that file is present.
 import { Capacitor } from '@capacitor/core';
 import { api } from './api';
 

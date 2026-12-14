@@ -54,6 +54,7 @@ free Render plan sleeps when idle and blocks outgoing mail ports, so password-re
 | `start-all.ps1` | Windows: runs API, dashboard and app on the laptop in one go |
 | `start-phone.ps1` | Windows: runs everything behind a temporary public HTTPS link for phones |
 | `e2e/` | Browser end-to-end test (see Testing) |
+| `demo/` | `MoriSafe-Demo.html`: interactive demo of the app and dashboard with a simulated server (open it in a browser; also online at https://aayush1080.github.io/MoriSafe/). `Morisafe_Video_Demo.mp4`: video demonstration (also at https://aayush1080.github.io/MoriSafe/video.html) |
 
 ## Requirements
 

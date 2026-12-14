@@ -8,6 +8,7 @@ report; approved reports appear in the public Alerts list and Map for 48 hours.
 
 - **Interactive demo:** a demo folder containing an interactive demonstration of MoriSafe is included as well as a video demonstration (the citizen app and the admin dashboard side by side,
   with a simulated server; use "Demo guide" at the top for a walkthrough)
+  
   Note: The current application has a better map ui than the one seen in the demo
 
 MoriSafe is not an emergency dispatch service. In immediate danger, call 999 (Police), 114 (SAMU) or 115 (Fire).
@@ -60,7 +61,7 @@ free Render plan sleeps when idle and blocks outgoing mail ports, so password-re
 | `start-all.ps1` | Windows: runs API, dashboard and app on the laptop in one go |
 | `start-phone.ps1` | Windows: runs everything behind a temporary public HTTPS link for phones |
 | `e2e/` | Browser end-to-end test (see Testing) |
-| `demo/` | `MoriSafe-Demo.html`: interactive demo of the app and dashboard with a simulated server (open it in a browser; also online at https://aayush1080.github.io/MoriSafe/). `Morisafe_Video_Demo.mp4`: video demonstration (also at https://aayush1080.github.io/MoriSafe/video.html) |
+| `demo/` | `MoriSafe-Demo.html`: interactive demo of the app and dashboard with a simulated server and `Morisafe_Video_Demo.mp4`: video demonstration |
 
 ## Requirements
 
